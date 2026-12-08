@@ -134,6 +134,34 @@ expected_results_batch_cms_verdict = {
                        "1-full-10": (RTE_SIG,  SCORE == 0), # We don't send SIGXCPU anymore, just a normal signal
                        "1-full-11": (RTE,      SCORE == 0),
                        "1-full-12": (MLE,      SCORE == 0), },
+    ("java.java",):  { "1-full-01": (CORRECT,  SCORE == 1),
+                       "1-full-02": (WRONG,    SCORE == 0),
+                       "1-full-03": (WRONG,    SCORE == 0), # CMS has no "no output" verdict
+                       "1-full-04": (WRONG,    SCORE == 0), # Did not implement this in Python
+                       "1-full-05": (TLE_CPU,  SCORE == 0),
+                       "1-full-06": (TLE_WALL, SCORE == 0),
+                       "1-full-07": (RTE_EXIT, SCORE == 0),
+                       # Since there is no standard way to raise a signal in Java, we cannot reliably test for RTE_SIG
+                       # Therefore, testcases which expect some signal are ignored explicitly
+                       # "1-full-08": (RTE_SIG,  SCORE == 0),
+                       # "1-full-09": (RTE,      SCORE == 0),
+                       # "1-full-10": (RTE_SIG,  SCORE == 0),
+                       "1-full-11": (RTE,      SCORE == 0),
+                       "1-full-12": (MLE,      SCORE == 0), },
+    ("kotlin.kt",):  { "1-full-01": (CORRECT,  SCORE == 1),
+                       "1-full-02": (WRONG,    SCORE == 0),
+                       "1-full-03": (WRONG,    SCORE == 0), # CMS has no "no output" verdict
+                       "1-full-04": (WRONG,    SCORE == 0), # Did not implement this in Python
+                       "1-full-05": (TLE_CPU,  SCORE == 0),
+                       "1-full-06": (TLE_WALL, SCORE == 0),
+                       "1-full-07": (RTE_EXIT, SCORE == 0),
+                       # Since there is no standard way to raise a signal in Kotlin, we cannot reliably test for RTE_SIG
+                       # Therefore, testcases which expect some signal are ignored explicitly
+                       # "1-full-08": (RTE_SIG,  SCORE == 0),
+                       # "1-full-09": (RTE,      SCORE == 0),
+                       # "1-full-10": (RTE_SIG,  SCORE == 0),
+                       "1-full-11": (RTE,      SCORE == 0),
+                       "1-full-12": (MLE,      SCORE == 0), },
 }
 
 expected_results_batch_icpc_checker = {
@@ -193,6 +221,15 @@ expected_results_outputonly_basic = {
                         "3": (CORRECT, SCORE == 1),
                         "4": (NO_FILE,) },
 }
+
+expected_results_multi_pass_icpc_checker = {
+    ("1-pass.py",):               { "1-full-1": (CORRECT,  SCORE == 1) },
+    ("2-pass.py",):               { "1-full-1": (CORRECT,  SCORE == 1) },
+    ("3-pass.py",):               { "1-full-1": (CORRECT,  SCORE == 1) },
+    ("4-pass.py",):               { "1-full-1": (CHK_FAIL,) },
+    ("reject-with-nextpass.py",): { "1-full-1": (CHK_FAIL,) },
+}
+
 @pytest.mark.parametrize(
     "problem_path, expected_results",
     [
@@ -206,6 +243,7 @@ expected_results_outputonly_basic = {
         ("problems/communication/1-proc-grader-stdio", expected_results_communication_1_proc_grader_stdio),
         ("problems/communication/2-proc-grader-stdio", expected_results_communication_2_proc_grader_stdio),
         ("problems/outputonly/basic",    expected_results_outputonly_basic),
+        ("problems/multi-pass/icpc-checker", expected_results_multi_pass_icpc_checker),
     ],
 )
 # fmt: on

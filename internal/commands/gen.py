@@ -7,18 +7,22 @@ import filecmp
 import shutil
 
 from internal.cli import Command
-from internal.formatting import Formatter
 from internal.context import (
     AnswerGenerationType,
     TMTContext,
     SandboxDirectory,
 )
+from internal.context.config.checker import Checker
 from internal.exceptions import TMTInvalidConfigError
+from internal.formatting import Formatter
 from internal.outcomes import (
     CompilationResult,
+    EvaluationOutcome,
     EvaluationResult,
+    EvaluationStats,
     ExecutionOutcome,
     GenerationResult,
+    ProcessStats,
     eval_outcome_to_grade_outcome,
     eval_outcome_to_run_outcome,
 )
@@ -75,7 +79,7 @@ def gen_single(
     # skip (and fail) if input validation did not succeed
     # skip if generator already produced output
     formatter.print("ans ")
-    solution_result = None
+    solution_result: None | EvaluationStats | EvaluationResult = None
 
     testcase_answer_file = os.path.join(
         context.path.testcases, context.construct_output_filename(codename)
@@ -83,8 +87,11 @@ def gen_single(
     if result.input_validation is not ExecutionOutcome.SUCCESS:
         result.output_generation = ExecutionOutcome.SKIPPED
     elif result.output_generation is ExecutionOutcome.SKIPPED_SUCCESS:
-        solution_result = EvaluationResult(
-            output_file=testcase_answer_file, codename=codename
+        solution_result = EvaluationStats(
+            codename=codename,
+            run_stats=ProcessStats.empty(),
+            verdict=EvaluationOutcome.RUN_SUCCESS,
+            output_file=testcase_answer_file,
         )
     else:
         solution_result = solution_step.run_solution(codename)
@@ -100,28 +107,32 @@ def gen_single(
     formatter.print_exec_result(result.output_generation)
 
     # If both input is validated and output is available, run checker if the testcase type should apply check
-    success_verdicts = [ExecutionOutcome.SUCCESS, ExecutionOutcome.SKIPPED_SUCCESS]
+
+    def should_run_checker(
+        result: GenerationResult, checker_conf: Checker | None
+    ) -> ExecutionOutcome:
+        good = [ExecutionOutcome.SUCCESS, ExecutionOutcome.SKIPPED_SUCCESS]
+        # No checker / not meaningful
+        if checker_step is None:
+            return ExecutionOutcome.SKIPPED_SUCCESS
+
+        assert checker_conf is not None
+        if result.output_generation not in good:
+            return ExecutionOutcome.SKIPPED
+        if result.input_validation not in good:
+            return ExecutionOutcome.SKIPPED
+        if result.is_output_forced and not checker_conf.check_forced_output:
+            return ExecutionOutcome.SKIPPED_SUCCESS
+        if not result.is_output_forced and not checker_conf.check_generated_output:
+            return ExecutionOutcome.SKIPPED_SUCCESS
+        return ExecutionOutcome.UNKNOWN
 
     # Not meaningful to run / no checker
-    if checker_step is None:
-        result.output_validation = ExecutionOutcome.SKIPPED_SUCCESS
-    # Already failed
-    elif (
-        result.output_generation not in success_verdicts
-        or result.input_validation not in success_verdicts
-    ):
-        result.output_validation = ExecutionOutcome.SKIPPED
-    # The config explicitly asked so
-    elif (
-        result.is_output_forced and not context.config.checker.check_forced_output
-    ) or (
-        not result.is_output_forced
-        and not context.config.checker.check_generated_output
-    ):
-        result.output_validation = ExecutionOutcome.SKIPPED_SUCCESS
-    else:
-        assert result.output_validation == ExecutionOutcome.UNKNOWN
+    result.output_validation = should_run_checker(result, context.config.checker)
+    if result.output_validation is ExecutionOutcome.UNKNOWN:
         formatter.print("check ")
+        assert checker_step is not None
+        assert isinstance(solution_result, EvaluationStats)
         checker_result = checker_step.run_checker(solution_result, codename)
         result.output_validation = eval_outcome_to_grade_outcome(checker_result)
         result.reason = checker_result.reason

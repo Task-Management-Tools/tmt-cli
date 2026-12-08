@@ -7,6 +7,7 @@ import signal
 import subprocess
 
 from internal.compilation.makefile import make_clean, make_compile_target
+from internal.context.config import ProblemConfigInteractive
 from internal.exceptions import TMTMissingFileError
 from internal.process import Process, wait_procs
 from internal.compilation import get_run_single_command
@@ -15,6 +16,7 @@ from internal.outcomes import (
     EvaluationResult,
     CompilationOutcome,
     CompilationResult,
+    ProcessStats,
 )
 from internal.steps.utils import CompilationJob, CompilationSlot, requires_sandbox
 
@@ -28,7 +30,7 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
     Requires executable "interactor".
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         if self.sandbox:
             self.workdir = self.sandbox.interactor
@@ -37,9 +39,8 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             raise TMTMissingFileError(filetype="Directory", filename="interactor")
 
         # Pre-condition ensured by config
-        assert self.context.config.interactor is not None
-
-        self.interactor_name = self.context.config.interactor.filename
+        assert isinstance(self.context.config, ProblemConfigInteractive)
+        self.config: ProblemConfigInteractive = self.context.config
 
     def clean_up(self):
         super().clean_up()
@@ -53,7 +54,9 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             ", ".join(os.path.basename(file) for file in self.submission_files),
         )
         yield CompilationJob(
-            CompilationSlot.INTERACTOR, self.compile_interactor, self.interactor_name
+            CompilationSlot.INTERACTOR,
+            self.compile_interactor,
+            self.config.interactor.filename,
         )
 
     @requires_sandbox
@@ -61,18 +64,16 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
         comp_result = make_compile_target(
             context=self.context,
             directory=self.context.path.interactor,
-            sources=[self.context.config.interactor.filename],
+            sources=[self.config.interactor.filename],
             target="interactor",
-            executable_stack_size_mib=self.context.config.trusted_step_memory_limit_mib,
+            executable_stack_size_mib=self.config.trusted_step_memory_limit_mib,
         )
 
         if comp_result.verdict is CompilationOutcome.SUCCESS:
             if comp_result.produced_file is None:
                 raise TMTMissingFileError(
                     filetype="interactor (executable)",
-                    filename=os.path.splitext(self.context.config.interactor.filename)[
-                        0
-                    ],
+                    filename=os.path.splitext(self.config.interactor.filename)[0],
                 )
 
         return comp_result
@@ -82,6 +83,8 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
         """
         This function only returns FileNotFoundError for execution error.
         """
+        assert self.sandbox is not None
+
         self.workdir.clean()
 
         file_in_name = self.context.construct_input_filename(codename)
@@ -145,7 +148,7 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             context=self.context,
             directory=self.context.path.interactor_build,
             executable_filename_base="interactor",
-            executable_stack_size_mib=self.context.config.trusted_step_memory_limit_mib,
+            executable_stack_size_mib=self.config.trusted_step_memory_limit_mib,
         )
         assert interactor_exec_command is not None
         interactor_exec_args = [
@@ -164,10 +167,10 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             stdout=solution.stdin,
             stderr_redirect=sandbox_interactor_err_file,
             time_limit_sec=max(
-                interactor_time_limit, self.context.config.trusted_step_time_limit_sec
+                interactor_time_limit, self.config.trusted_step_time_limit_sec
             ),
-            memory_limit_mib=self.context.config.trusted_step_memory_limit_mib,
-            output_limit_mib=self.context.config.trusted_step_output_limit_mib,
+            memory_limit_mib=self.config.trusted_step_memory_limit_mib,
+            output_limit_mib=self.config.trusted_step_output_limit_mib,
         )
 
         assert solution.stdin is not None and solution.stdout is not None
@@ -196,31 +199,50 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             shutil.rmtree(interactor_feedback_logs)
         shutil.copytree(sandbox_interactor_feedback_dir.path, interactor_feedback_logs)
 
-        result = EvaluationResult(
-            codename=codename, verdict=EvaluationOutcome.RUN_SUCCESS, output_file=None
-        )
-        result.fill_from_solution_process(solution)
-
-        # First, we check if the interactor crashed
-        if interactor.is_timedout:
-            result.verdict = EvaluationOutcome.CHECKER_TIMEDOUT
-        elif interactor.is_signaled_exit:
-            result.verdict = EvaluationOutcome.CHECKER_CRASHED
-        # else, we check if solution executed successfully
-        elif self.is_solution_abormal_exit(result):
-            pass
-        # Now, we can check if the solution is actually correct
-        elif interactor.exit_code == 42:
-            result.verdict = EvaluationOutcome.ACCEPTED
-        else:
-            result.verdict = EvaluationOutcome.WRONG
-
-            # See ICPCCheckerStep.
+        def get_interactor_feedback() -> str:
             interactor_feedback_file = (
                 Path(sandbox_interactor_feedback_dir.path) / "judgemessage.txt"
             )
-            if interactor_feedback_file.is_file():
+            if os.path.isfile(interactor_feedback_file):
                 with open(interactor_feedback_file, "r") as f:
-                    result.reason = f.readline().strip()
+                    return f.readline().strip()
+            return ""
 
-        return result
+        verdict: EvaluationOutcome
+        reason = ""
+
+        stats = ProcessStats.collect(solution)
+
+        verdict, reason = self.are_solutions_abnormal_exit(stats)
+
+        # Let interactor failure override
+        if interactor.is_timedout:
+            verdict = EvaluationOutcome.CHECKER_TIMEDOUT
+        elif interactor.is_signaled_exit:
+            verdict = EvaluationOutcome.CHECKER_CRASHED
+
+        score: float
+        # Determine verdicts
+        if verdict is not EvaluationOutcome.RUN_SUCCESS:
+            score = 0.0
+        elif interactor.exit_code == 42:
+            verdict = EvaluationOutcome.ACCEPTED
+            score = 1.0
+            reason = get_interactor_feedback()
+        elif interactor.exit_code == 43:
+            verdict = EvaluationOutcome.WRONG
+            score = 0.0
+            reason = get_interactor_feedback()
+        else:
+            verdict = EvaluationOutcome.CHECKER_FAILED
+            score = 0.0
+            reason = "ICPC checker must exit with code 42 (correct) or 43 (wrong)."
+
+        return EvaluationResult(
+            codename=codename,
+            run_stats=stats,
+            score=score,
+            verdict=verdict,
+            reason=reason,
+            output_file=None,
+        )

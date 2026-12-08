@@ -10,6 +10,7 @@ from internal.context import TMTContext, find_problem_dir
 from internal.commands.gen import GenCommand
 from internal.commands.invoke import InvokeCommand
 from internal.commands.clean import CleanCommand
+from internal.commands.compile import CompileCommand
 from internal.commands.export import ExportCommand
 from internal.commands.make_public import MakePublicCommand
 from internal.commands.verify import (
@@ -44,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser,
         "command",
         [
+            CompileCommand(),
             GenCommand(),
             InvokeCommand(),
             CleanCommand(),
@@ -87,7 +89,7 @@ def build_context(formatter: Formatter) -> TMTContext:
     context = TMTContext(problem_dir, script_dir)
 
     # This check could be placed inside __init__ of TMTContext and check for certain environments,
-    # but TMTConfig use __post_init__ for verfication and this is the only entry point of every command from the command line,
+    # but ProblemConfig use __post_init__ for verfication and this is the only entry point of every command from the command line,
     # so placing it here kind of also make sense.
     if context.config.tmt_version == "latest":
         formatter.println(

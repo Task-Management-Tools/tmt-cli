@@ -4,14 +4,25 @@ import resource
 import yaml
 import os
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal, TypedDict
 
-from internal.utils import FuzzyMatcher
-from internal.zip_handler import ZipFileHander
-from internal.context.config import CheckerType, JudgeConvention
-from internal.compilation.languages import languages, LanguageCpp, LanguagePython3
 from internal.context import TMTContext
+from internal.context.config import CheckerType, JudgeConvention
+from internal.context.config.checker import CheckerCustom
+from internal.context.config.config import (
+    ProblemConfigInteractive,
+    ProblemConfigMultipass,
+)
+from internal.compilation.languages import (
+    languages,
+    LanguageCpp,
+    LanguagePython3,
+    LanguageJava,
+)
+from internal.compilation.utils import recognize_language
+from internal.utils import FuzzyMatcher, assert_never
 from internal.verify.verdicts_parser import ExpectedVerdict, parse_verdicts
+from internal.zip_handler import ZipFileHander
 
 from .base import BaseExporter
 from .operations import (
@@ -181,38 +192,69 @@ class DOMJudgeSubmissionsOperation(ExportOperation):
         return ExportResult(ExportResultEnum.SUCCESS, msg=", ".join(mappings))
 
 
+# Splits are due to typing.NotRequired requiring Python 3.11
+class _LimitsRequired(TypedDict):
+    # we include this time_limit because DOMjudge 9.0+ parses this,
+    # but it is not reliable in this format. DOMjudge 8.0+ uses .time_limit file.
+    time_limit: float
+    memory: int
+    output: int
+
+
+class _Limits(_LimitsRequired, total=False):
+    validation_passes: int
+
+
+class _ProblemMetadataRequired(TypedDict):
+    problem_format_version: Literal["legacy"]
+    name: str
+    limits: _Limits
+
+
+class _ProblemMetadata(_ProblemMetadataRequired, total=False):
+    validation: str
+    validator_flags: str
+
+
 class DOMJudgeLegacyExporter(BaseExporter):
     description = "DOMjudge 8+ package format, based on ICPC legacy format"
 
     def yaml_builder(self, context: TMTContext, f: BinaryIO) -> ExportResult:
         """Builds ICPC legacy format problem.yaml"""
-
         config = context.config
-        output_yaml = {
-            "problem_format_version": "legacy",
-            "name": config.title,
-            "author": "anonymous",  # TODO if we support author and licensing
-            "license": "unknown",  # TODO
-            # Limits
-            # we include this time_limit because DOMjudge 9.0+ parses this,
-            # but it is not reliable in this format. DOMjudge 8.0+ uses .time_limit file.
-            "limits": {
-                "time_limit": config.solution.time_limit_sec,
-                "memory": config.solution.memory_limit_mib,
-                "output": config.solution.output_limit_mib,
-            },
-        }
+
+        # Pre-conditions
         if config.solution.output_limit_mib == resource.RLIM_INFINITY:
             return ExportResult(
                 ExportResultEnum.FAILURE,
                 msg="Output limit is unlimited. Please set an explicit value.",
             )
 
-        # Checker/Interactor
-        # ICPC legacy format only allows:
-        # default, custom (checker), custom interactive (interactive)
-        if config.interactor:
+        # Limits
+        limits: _Limits = {
+            "time_limit": config.solution.time_limit_sec,
+            "memory": config.solution.memory_limit_mib,
+            "output": config.solution.output_limit_mib,
+        }
+        if isinstance(config, ProblemConfigMultipass):
+            limits["validation_passes"] = config.solution.execution.max_passes
+
+        # Basic YAML
+        output_yaml: _ProblemMetadata = {
+            "problem_format_version": "legacy",
+            "name": config.title,
+            "limits": limits,
+        }
+
+        # Validation
+        if isinstance(config, ProblemConfigInteractive):
             output_yaml["validation"] = "custom interactive"
+            if config.interactor.arguments:
+                output_yaml["validator_flags"] = " ".join(config.interactor.arguments)
+        elif isinstance(config, ProblemConfigMultipass):
+            output_yaml["validation"] = "custom multi-pass"
+            if config.interactor.arguments:
+                output_yaml["validator_flags"] = " ".join(config.interactor.arguments)
         elif config.checker:
             match config.checker.type:
                 case CheckerType.DEFAULT:
@@ -220,11 +262,7 @@ class DOMJudgeLegacyExporter(BaseExporter):
                 case CheckerType.CUSTOM:
                     output_yaml["validation"] = "custom"
                 case _:
-                    return ExportResult(
-                        ExportResultEnum.FAILURE,
-                        msg=f"Unknown checker type: {config.checker.type}",
-                    )
-
+                    assert_never(config.checker.type)
             if config.checker.arguments:
                 output_yaml["validator_flags"] = " ".join(config.checker.arguments)
 
@@ -315,26 +353,52 @@ class DOMJudgeLegacyExporter(BaseExporter):
         assert set([".py", ".py2", ".py3"]).issuperset(
             LanguagePython3(context).source_extensions
         )
+        assert set([".java"]).issuperset(LanguageJava(context).source_extensions)
+
+        # Ensure that the source file of an executable is in one of DOMjudge's accepted languages
+        # TODO: Perhaps provide a default build script for languages we support but DOMjudge doesn't
+        def check_domjudge_support(
+            step_name: str, filename: str
+        ) -> ExportErrorOperation | None:
+            language = recognize_language([filename], context)
+            if language is None:
+                return ExportErrorOperation(
+                    name=step_name,
+                    msg=f"File {filename} is in an unrecognized language",
+                )
+            elif language not in (LanguageCpp, LanguagePython3, LanguageJava):
+                return ExportErrorOperation(
+                    name=step_name,
+                    msg=f"File {filename} is in the language {language(context).name}, which is not supported by DOMjudge. "
+                    "Supported ones are C, C++, Python3 and Java",
+                )
+            return None
 
         # Checker & Interactor -> output_validators/
         # export them only if config says so, add header if we do want that
-        if context.config.checker and context.config.checker.type is CheckerType.CUSTOM:
+        if isinstance(context.config.checker, CheckerCustom):
             checker_filename = context.config.checker.filename
-            assert checker_filename is not None
-            yield CopyFileOperation(
-                "Checker",
-                "checker/" + checker_filename,
-                "output_validators/" + checker_filename,
-            )
-            yield GlobCopyOperation(
-                "Checker headers", context.path.include, "output_validators/"
-            )
-        if context.config.interactor:
-            yield CopyFileOperation(
-                "Interactor",
-                "interactor/" + context.config.interactor.filename,
-                "output_validators/" + context.config.interactor.filename,
-            )
-            yield GlobCopyOperation(
-                "Interactor headers", context.path.include, "output_validators/"
-            )
+            if error := check_domjudge_support("Checker", checker_filename):
+                yield error
+            else:
+                yield CopyFileOperation(
+                    "Checker",
+                    "checker/" + checker_filename,
+                    "output_validators/" + checker_filename,
+                )
+                yield GlobCopyOperation(
+                    "Checker headers", context.path.include, "output_validators/"
+                )
+        if context.config.interactor is not None:
+            interactor_filename = context.config.interactor.filename
+            if error := check_domjudge_support("Interactor", interactor_filename):
+                yield error
+            else:
+                yield CopyFileOperation(
+                    "Interactor",
+                    "interactor/" + interactor_filename,
+                    "output_validators/" + interactor_filename,
+                )
+                yield GlobCopyOperation(
+                    "Interactor headers", context.path.include, "output_validators/"
+                )

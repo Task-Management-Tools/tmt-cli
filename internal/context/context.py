@@ -3,11 +3,13 @@ import pathlib
 import yaml
 
 
+from internal.context.config.config import parse_problem_yaml
 from internal.recipe_parser import parse_recipe_data
 from internal.exceptions import TMTMissingFileError, TMTInvalidConfigError
 
 from .paths import ProblemDirectoryHelper
-from .config import ProblemType, TMTConfig
+from .config import ProblemType
+from .config.parser import TMTConfigErrorsList
 
 
 class TMTContext:
@@ -25,13 +27,12 @@ class TMTContext:
         except yaml.YAMLError as e:
             raise TMTInvalidConfigError(self.path.problem_yaml) from e
 
-        try:
-            config = TMTConfig.from_raw(problem_yaml)
-            if not isinstance(config, TMTConfig):
-                raise ValueError("\n".join([e.what for e in config]))
-            self.config = config
-        except (TypeError, ValueError) as e:
-            raise TMTInvalidConfigError(self.path.problem_yaml) from e
+        config = parse_problem_yaml(problem_yaml)
+        if isinstance(config, TMTConfigErrorsList):
+            raise TMTInvalidConfigError(self.path.problem_yaml) from ValueError(
+                "\n".join([e.what for e in config])
+            )
+        self.config = config
 
         try:
             with open(self.path.compiler_yaml, "r") as file:
@@ -61,7 +62,11 @@ class TMTContext:
     #     raise ValueError("Not yet supported now")
 
     def compile_flags(self, language: str) -> list[str]:
-        return self.compiler_yaml[language]["flags"]
+        try:
+            return self.compiler_yaml[language]["flags"]
+        except KeyError:
+            # no extra flags by default
+            return []
 
     def construct_test_filename(self, code_name: str, extension: str):
         if not extension.startswith("."):
