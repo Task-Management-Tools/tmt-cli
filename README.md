@@ -68,7 +68,8 @@ problem-root/
   - `[-r|--show-reason]` prints generator/validator/checker failure reasons verbosely.
 - `tmt invoke solutions/correct.cpp` compiles the submission `solutions/correct.cpp` and runs it against the generated testcases.
   - `[-r|--show-reason]` prints submission failure reasons verbosely.
-  - `[-t|--testset <name>]` only runs the testcases in the testset or subtask `<name>`, including everything it `@include`s (transitively). The other testcases are shown as `SKIP`, and so is any subtask or testset (and the overall result) that contains a skipped testcase.
+  - `[-t|--testset <name>]` only runs the testcases in the testset or subtask `<name>`, including everything it `@include`s (transitively). Can be given multiple times (e.g. `-t subtask1 -t subtask3`) to run several of them.
+  - Skipped testcases are shown as `SKIP`, and so is any subtask or testset (and the overall result) that contains a skipped testcase.
 - `tmt clean` removes generated testcases, logs, sandbox, and compiled binaries.
   - `[-y|--yes]` skips confirmations.
 - `tmt export output.zip` exports the generated testcases to `output.zip`.

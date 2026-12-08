@@ -77,7 +77,7 @@ def command_invoke(
     formatter: Formatter,
     context: TMTContext,
     show_reason: bool,
-    testset: str | None = None,
+    testsets: list[str] | None = None,
     submission_files: list[str],
 ) -> CommandInvokeSummary:
     context.set_log_directory(context.path.logs_invocation)
@@ -100,23 +100,29 @@ def command_invoke(
         )
         return summary.directory_fail()
 
-    testcases_to_run: set[str] | None = None
-    skipped_testcases: set[str] = set()
-    if testset is not None:
-        selected_testset = context.recipe.testsets.get(testset)
-        if selected_testset is None:
-            formatter.println(
-                formatter.ANSI_RED,
-                f"Testset '{testset}' does not exist.",
-                formatter.ANSI_RESET,
-            )
-            return summary.directory_fail()
+    selected_names = testsets or []
+    unknown_names = [n for n in selected_names if n not in context.recipe.testsets]
+    if unknown_names:
+        formatter.println(
+            formatter.ANSI_RED,
+            f"Testset does not exist: {', '.join(unknown_names)}",
+            formatter.ANSI_RESET,
+        )
+        return summary.directory_fail()
 
-        # `dependency` is already the fully flattened transitive closure of every
-        # testset `selected_testset` includes, however many levels deep, so no
-        # further recursion is needed here.
-        included_testsets = selected_testset.dependency + [selected_testset]
-        testcases_to_run = {tc.name for ts in included_testsets for tc in ts.testcases}
+    # The testcases of the selected testsets and of every testset they include.
+    # `dependency` is already the fully flattened transitive closure of the
+    # included testsets, so no further recursion is needed here.
+    selected_testcases: set[str] = set()
+    for name in selected_names:
+        selected_testset = context.recipe.testsets[name]
+        for ts in selected_testset.dependency + [selected_testset]:
+            selected_testcases.update(tc.name for tc in ts.testcases)
+
+    def should_skip(codename: str) -> bool:
+        return bool(testsets) and codename not in selected_testcases
+
+    skipped_testcases: set[str] = set()
 
     with open(context.path.testcase_summary, "rt") as testcases_summary:
         available_testcases = [line.strip() for line in testcases_summary.readlines()]
@@ -204,7 +210,7 @@ def command_invoke(
         formatter.print(" " * 4)
         formatter.print_fixed_width(codename, width=codename_length)
 
-        if testcases_to_run is not None and codename not in testcases_to_run:
+        if should_skip(codename):
             skipped_testcases.add(codename)
             formatter.print("sol ")
             formatter.print_exec_result(ExecutionOutcome.SKIPPED)
@@ -309,9 +315,11 @@ class InvokeCommand(Command):
         parser.add_argument(
             "-t",
             "--testset",
-            default=None,
+            action="append",
+            dest="testsets",
+            metavar="TESTSET",
             help="Only run testcases in this testset (and any testset it includes, transitively). "
-            "Others are shown as SKIP.",
+            "Others are shown as SKIP. Can be given multiple times.",
         )
         parser.add_argument("submission_files", nargs="*")
 
@@ -322,7 +330,7 @@ class InvokeCommand(Command):
             formatter=formatter,
             context=context,
             show_reason=args.show_reason,
-            testset=args.testset,
+            testsets=args.testsets,
             submission_files=args.submission_files,
         )
         return bool(summary)
