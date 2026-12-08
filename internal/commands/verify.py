@@ -1,8 +1,9 @@
+import argparse
 from collections import Counter
 import os
 from pathlib import Path
 
-from internal.cli import command, option
+from internal.cli import Command
 from internal.formatting import Formatter
 from internal.context import TMTContext
 from internal.verify import (
@@ -104,41 +105,50 @@ def command_verify_verdicts(
     return verifier.issues
 
 
-def _no_errors(issues: list[TMTVerifyIssue]) -> bool:
+def _has_no_errors(issues: list[TMTVerifyIssue]) -> bool:
     return not any(issue.type == TMTVerifyIssueType.ERROR for issue in issues)
 
 
-@command("all", help="Verify all issue classes.")
-def command_verify_cli(*, formatter: Formatter, context: TMTContext) -> bool:
-    """CLI entry point for `tmt verify all` (and the bare `tmt verify`)."""
-    issues = command_verify(print_issues=True, formatter=formatter, context=context)
-    return _no_errors(issues)
+class VerifyAllCommand(Command):
+    name = "all"
+    help = "Verify all issue classes."
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        issues = command_verify(print_issues=True, formatter=formatter, context=context)
+        return _has_no_errors(issues)
 
 
-@command("config", help="Verify configs.")
-def command_verify_config_cli(*, formatter: Formatter, context: TMTContext) -> bool:
-    """CLI entry point for `tmt verify config`."""
-    issues = command_verify_config(
-        print_issues=True, formatter=formatter, context=context
-    )
-    return _no_errors(issues)
+class VerifyConfigCommand(Command):
+    name = "config"
+    help = "Verify configs."
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        issues = command_verify_config(
+            print_issues=True, formatter=formatter, context=context
+        )
+        return _has_no_errors(issues)
 
 
-@command("verdicts", help="Verify solution verdicts.")
-@option(
-    "-s",
-    "--solution",
-    dest="solution_filename",
-    help="The solution filename in solutions/.",
-)
-def command_verify_verdicts_cli(
-    *, solution_filename: str | None, formatter: Formatter, context: TMTContext
-) -> bool:
-    """CLI entry point for `tmt verify verdicts`."""
-    issues = command_verify_verdicts(
-        solution_filename=solution_filename,
-        print_issues=True,
-        formatter=formatter,
-        context=context,
-    )
-    return _no_errors(issues)
+class VerifyVerdictsCommand(Command):
+    name = "verdicts"
+    help = "Verify solution verdicts."
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "-s", "--solution", help="The solution filename in solutions/."
+        )
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        issues = command_verify_verdicts(
+            solution_filename=args.solution,
+            print_issues=True,
+            formatter=formatter,
+            context=context,
+        )
+        return _has_no_errors(issues)

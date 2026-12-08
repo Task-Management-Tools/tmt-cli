@@ -1,7 +1,8 @@
+import argparse
 import os
 import shutil
 
-from internal.cli import command, option
+from internal.cli import Command
 from internal.formatting import Formatter
 from internal.context import TMTContext
 from internal.steps.generation import GenerationStep
@@ -10,14 +11,6 @@ from internal.steps.solution import get_solution_step_type
 from internal.steps.checker import get_checker_step_type
 
 
-@command("clean", help="Clean-up a TMT problem directory.")
-@option(
-    "-y",
-    "--yes",
-    is_flag=True,
-    dest="skip_confirm",
-    help="Automatic yes to prompts.",
-)
 def command_clean(*, formatter: Formatter, context: TMTContext, skip_confirm: bool):
     context.log_directory = None
 
@@ -78,3 +71,19 @@ def command_clean(*, formatter: Formatter, context: TMTContext, skip_confirm: bo
     # TODO: clean statement?
 
     formatter.println("Cleanup completed.")
+
+
+class CleanCommand(Command):
+    name = "clean"
+    help = "Clean-up a TMT problem directory."
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "-y", "--yes", action="store_true", help="Automatic yes to prompts."
+        )
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        command_clean(formatter=formatter, context=context, skip_confirm=args.yes)
+        return True  # Does not fail without exception

@@ -1,3 +1,4 @@
+import argparse
 import pathlib
 import os
 import hashlib
@@ -5,7 +6,7 @@ import json
 import filecmp
 import shutil
 
-from internal.cli import command, option
+from internal.cli import Command
 from internal.formatting import Formatter
 from internal.context import (
     AnswerGenerationType,
@@ -157,18 +158,6 @@ class CommandGenSummary:
         return all(self.testcase_results.values())
 
 
-@command("gen", help="Generate testcases.")
-@option(
-    "-r",
-    "--show-reason",
-    is_flag=True,
-    help="Show the failed reason and checker's output (in case of checker validation is enabled) of each testcase.",
-)
-@option(
-    "--verify-hash",
-    is_flag=True,
-    help="Check if the hash digest of the testcases matches.",
-)
 def command_gen(
     *, formatter: Formatter, context: TMTContext, verify_hash: bool, show_reason: bool
 ) -> CommandGenSummary:
@@ -364,3 +353,32 @@ def command_gen(
                     )
 
     return summary
+
+
+class GenCommand(Command):
+    name = "gen"
+    help = "Generate testcases."
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "-r",
+            "--show-reason",
+            action="store_true",
+            help="Show the failed reason and checker's output (in case of checker validation is enabled) of each testcase.",
+        )
+        parser.add_argument(
+            "--verify-hash",
+            action="store_true",
+            help="Check if the hash digest of the testcases matches.",
+        )
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        summary = command_gen(
+            formatter=formatter,
+            context=context,
+            verify_hash=args.verify_hash,
+            show_reason=args.show_reason,
+        )
+        return bool(summary)

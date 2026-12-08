@@ -5,27 +5,69 @@ import sys
 import pathlib
 
 from internal import __version__
+from internal.cli import CommandGroup, add_commands
 from internal.context import TMTContext, find_problem_dir
-from internal.commands.gen import command_gen
-from internal.commands.invoke import command_invoke
-from internal.commands.clean import command_clean
-from internal.commands.export import command_export_cli
-from internal.commands.make_public import command_make_public
+from internal.commands.gen import GenCommand
+from internal.commands.invoke import InvokeCommand
+from internal.commands.clean import CleanCommand
+from internal.commands.export import ExportCommand
+from internal.commands.make_public import MakePublicCommand
 from internal.commands.verify import (
-    command_verify_cli,
-    command_verify_config_cli,
-    command_verify_verdicts_cli,
+    VerifyAllCommand,
+    VerifyConfigCommand,
+    VerifyVerdictsCommand,
 )
-from internal.cli import App
 from internal.exceptions import TMTMissingFileError, TMTInvalidConfigError
 from internal.formatting import Formatter, TerminalFormatter, PlainFormatter
 
 
-def build_formatter(namespace: argparse.Namespace) -> Formatter:
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="TMT - Task Management Tools")
+    parser.add_argument("--color", choices=["always", "auto", "never"], default="auto")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"TMT {__version__}",
+        help="Show the version of TMT.",
+    )
+
+    # Every subcommand accepts `--color` again, so `tmt gen --color=never` works.
+    # Its default is SUPPRESS: otherwise the subcommand's default would overwrite
+    # a value given before the subcommand, as in `tmt --color=never gen`.
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument(
+        "--color", choices=["always", "auto", "never"], default=argparse.SUPPRESS
+    )
+
+    verify_all = VerifyAllCommand()
+    add_commands(
+        parser,
+        "command",
+        [
+            GenCommand(),
+            InvokeCommand(),
+            CleanCommand(),
+            ExportCommand(),
+            MakePublicCommand(),
+            CommandGroup(
+                name="verify",
+                help="Check issues.",
+                dest="issue_class",
+                subcommand_help="The issue class to be verified.",
+                commands=[verify_all, VerifyVerdictsCommand(), VerifyConfigCommand()],
+                default=verify_all,
+            ),
+        ],
+        parents=[shared],
+    )
+    return parser
+
+
+def build_formatter(color: str) -> Formatter:
     # forced by args
-    if namespace.color == "always":
+    if color == "always":
         return TerminalFormatter()
-    if namespace.color == "never":
+    if color == "never":
         return PlainFormatter()
     # environment variable
     if os.getenv("NO_COLOR") or os.getenv("TERM") == "dumb":
@@ -57,32 +99,17 @@ def build_context(formatter: Formatter) -> TMTContext:
     return context
 
 
-def build_app() -> App:
-    app = App("command", help="TMT - Task Management Tools")
-    app.global_option("--color", choices=["always", "auto", "never"], default="auto")
-    app.provide(Formatter, build_formatter)
-    app.provide(TMTContext, build_context)
-
-    app.add_command(command_gen)
-    app.add_command(command_invoke)
-    app.add_command(command_clean)
-    app.add_command(command_export_cli)
-    app.add_command(command_make_public)
-
-    verify_app = App("issue_class", help="Check issues.")
-    verify_app.add_command(command_verify_cli)
-    verify_app.add_command(command_verify_verdicts_cli)
-    verify_app.add_command(command_verify_config_cli)
-    app.add_group(
-        verify_app, "verify", default="all", help="The issue class to be verified."
-    )
-
-    return app
+def main() -> bool:
+    args = build_parser().parse_args()
+    formatter = build_formatter(args.color)
+    context = build_context(formatter)
+    return args.handler.run(formatter, context, args)
 
 
 if __name__ == "__main__":
     try:
-        exit(build_app().run(version=f"TMT {__version__}"))
+        success = main()
+        exit(0 if success else 1)
     except TMTMissingFileError as e:
         print()
         print(e)
