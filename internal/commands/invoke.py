@@ -101,6 +101,7 @@ def command_invoke(
         return summary.directory_fail()
 
     testcases_to_run: set[str] | None = None
+    skipped_testcases: set[str] = set()
     if testset is not None:
         selected_testset = context.recipe.testsets.get(testset)
         if selected_testset is None:
@@ -204,6 +205,7 @@ def command_invoke(
         formatter.print_fixed_width(codename, width=codename_length)
 
         if testcases_to_run is not None and codename not in testcases_to_run:
+            skipped_testcases.add(codename)
             formatter.print("sol ")
             formatter.print_exec_result(ExecutionOutcome.SKIPPED)
             formatter.print("check ")
@@ -257,6 +259,8 @@ def command_invoke(
         for testcases in ts.testcases:
             if testcases.name in summary.testcase_results:
                 ts_res.combine(summary.testcase_results[testcases.name])
+            elif testcases.name in skipped_testcases:
+                ts_res.skipped_testcases += 1
             else:
                 ts_res.expected_testcases += 1
         testset_results[ts.name] = ts_res
