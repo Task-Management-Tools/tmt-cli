@@ -78,6 +78,7 @@ def command_invoke(
     context: TMTContext,
     show_reason: bool,
     testsets: list[str] | None = None,
+    skip_testsets: list[str] | None = None,
     submission_files: list[str],
 ) -> CommandInvokeSummary:
     context.set_log_directory(context.path.logs_invocation)
@@ -100,7 +101,10 @@ def command_invoke(
         )
         return summary.directory_fail()
 
-    selected_names = testsets or []
+    if testsets and skip_testsets:
+        raise ValueError("`testsets` and `skip_testsets` cannot be used together.")
+
+    selected_names = testsets or skip_testsets or []
     unknown_names = [n for n in selected_names if n not in context.recipe.testsets]
     if unknown_names:
         formatter.println(
@@ -110,17 +114,25 @@ def command_invoke(
         )
         return summary.directory_fail()
 
-    # The testcases of the selected testsets and of every testset they include.
-    # `dependency` is already the fully flattened transitive closure of the
-    # included testsets, so no further recursion is needed here.
+    # `--testset` runs the testcases of the selected testsets and of every testset
+    # they include, so that their scores can be computed. `--skip-testset` only
+    # skips the selected testsets' own testcases, not those of the testsets they
+    # include. `dependency` is already the fully flattened transitive closure of
+    # the included testsets, so no further recursion is needed here.
     selected_testcases: set[str] = set()
     for name in selected_names:
         selected_testset = context.recipe.testsets[name]
-        for ts in selected_testset.dependency + [selected_testset]:
+        if testsets:
+            included_testsets = selected_testset.dependency + [selected_testset]
+        else:
+            included_testsets = [selected_testset]
+        for ts in included_testsets:
             selected_testcases.update(tc.name for tc in ts.testcases)
 
     def should_skip(codename: str) -> bool:
-        return bool(testsets) and codename not in selected_testcases
+        if testsets:
+            return codename not in selected_testcases
+        return codename in selected_testcases
 
     skipped_testcases: set[str] = set()
 
@@ -312,7 +324,8 @@ class InvokeCommand(Command):
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("-r", "--show-reason", action="store_true")
-        parser.add_argument(
+        selection = parser.add_mutually_exclusive_group()
+        selection.add_argument(
             "-t",
             "--testset",
             action="append",
@@ -320,6 +333,14 @@ class InvokeCommand(Command):
             metavar="TESTSET",
             help="Only run testcases in this testset (and any testset it includes, transitively). "
             "Others are shown as SKIP. Can be given multiple times.",
+        )
+        selection.add_argument(
+            "--skip-testset",
+            action="append",
+            dest="skip_testsets",
+            metavar="TESTSET",
+            help="Skip the testcases of this testset itself (not of the testsets it includes), "
+            "and run the others. Can be given multiple times.",
         )
         parser.add_argument("submission_files", nargs="*")
 
@@ -331,6 +352,7 @@ class InvokeCommand(Command):
             context=context,
             show_reason=args.show_reason,
             testsets=args.testsets,
+            skip_testsets=args.skip_testsets,
             submission_files=args.submission_files,
         )
         return bool(summary)
