@@ -11,6 +11,7 @@ from internal.outcomes import (
     EvaluationOutcome,
     EvaluationResult,
     EvaluationStats,
+    ExecutionOutcome,
     TestsetResult,
     eval_outcome_to_run_outcome,
 )
@@ -76,6 +77,7 @@ def command_invoke(
     formatter: Formatter,
     context: TMTContext,
     show_reason: bool,
+    testset: str | None = None,
     submission_files: list[str],
 ) -> CommandInvokeSummary:
     context.set_log_directory(context.path.logs_invocation)
@@ -97,6 +99,23 @@ def command_invoke(
             formatter.ANSI_RESET,
         )
         return summary.directory_fail()
+
+    testcases_to_run: set[str] | None = None
+    if testset is not None:
+        selected_testset = context.recipe.testsets.get(testset)
+        if selected_testset is None:
+            formatter.println(
+                formatter.ANSI_RED,
+                f"Testset '{testset}' does not exist.",
+                formatter.ANSI_RESET,
+            )
+            return summary.directory_fail()
+
+        # `dependency` is already the fully flattened transitive closure of every
+        # testset `selected_testset` includes, however many levels deep, so no
+        # further recursion is needed here.
+        included_testsets = selected_testset.dependency + [selected_testset]
+        testcases_to_run = {tc.name for ts in included_testsets for tc in ts.testcases}
 
     with open(context.path.testcase_summary, "rt") as testcases_summary:
         available_testcases = [line.strip() for line in testcases_summary.readlines()]
@@ -183,6 +202,16 @@ def command_invoke(
     for codename in available_testcases:
         formatter.print(" " * 4)
         formatter.print_fixed_width(codename, width=codename_length)
+
+        if testcases_to_run is not None and codename not in testcases_to_run:
+            formatter.print("sol ")
+            formatter.print_exec_result(ExecutionOutcome.SKIPPED)
+            formatter.print("check ")
+            formatter.print_fixed_width(
+                "[", formatter.ANSI_GREY, "SKIP", formatter.ANSI_RESET, "]", width=8
+            )
+            formatter.println()
+            continue
 
         formatter.print("sol ")
         solution_result = solution_step.run_solution(codename)
@@ -273,6 +302,13 @@ class InvokeCommand(Command):
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("-r", "--show-reason", action="store_true")
+        parser.add_argument(
+            "-t",
+            "--testset",
+            default=None,
+            help="Only run testcases in this testset (and any testset it includes, transitively). "
+            "Others are shown as SKIP.",
+        )
         parser.add_argument("submission_files", nargs="*")
 
     def run(
@@ -282,6 +318,7 @@ class InvokeCommand(Command):
             formatter=formatter,
             context=context,
             show_reason=args.show_reason,
+            testset=args.testset,
             submission_files=args.submission_files,
         )
         return bool(summary)
