@@ -271,6 +271,11 @@ class PlainFormatter(Formatter):
             # Name
             self.print(" " * 4, ts.testset_name.ljust(name_width), " " * 4)
 
+            # Its score would be wrong if only some of its testcases were run.
+            if ts.skipped_testcases > 0:
+                self.println(" " * 7, "[", self.ANSI_GREY, "SKIP", self.ANSI_RESET, "]")
+                return
+
             if ts.num_testcases == 0:
                 self.println(self.ANSI_RED, " " * 7, "(empty)", self.ANSI_RESET)
                 return
