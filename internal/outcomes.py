@@ -328,6 +328,7 @@ class TestsetResult:
     worst_testcase: str = None
     num_testcases: int = 0
     expected_testcases: int = 0
+    skipped_testcases: int = 0
 
     max_cpu_time_sec: float = 0.0
     is_timer_triggered: bool = False
@@ -366,6 +367,7 @@ class TestsetResult:
             self.all_verdicts = self.all_verdicts | other.all_verdicts
             self.num_testcases += other.num_testcases
             self.expected_testcases += other.expected_testcases
+            self.skipped_testcases += other.skipped_testcases
             self.max_memory_kib = max(self.max_memory_kib, other.max_memory_kib)
             self.max_memory_upper_bound_kib = max(
                 self.max_memory_upper_bound_kib, other.max_memory_upper_bound_kib
