@@ -1,3 +1,4 @@
+import argparse
 from dataclasses import dataclass, asdict
 import os
 import re
@@ -9,6 +10,7 @@ from contextlib import contextmanager
 
 from internal.compilation import languages
 from internal.context import JudgeConvention, ProblemType, TMTContext
+from internal.cli import Command
 from internal.context.config import SolutionCompilationGradered
 from internal.formatting import Formatter
 from internal.utils import FuzzyMatcher
@@ -544,3 +546,13 @@ def command_make_public(*, formatter: Formatter, context: TMTContext) -> bool:
         public_zip.unlink()
 
     return not bad
+
+
+class MakePublicCommand(Command):
+    name = "make-public"
+    help = "Build public attachment archive file."
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        return command_make_public(formatter=formatter, context=context)
