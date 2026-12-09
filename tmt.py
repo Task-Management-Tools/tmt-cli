@@ -61,10 +61,16 @@ def main():
         action="store_true",
         help="Show the failed reason and checker's output (in case of checker validation is enabled) of each testcase.",
     )
-    parser_gen.add_argument(
+    gen_hash_group = parser_gen.add_mutually_exclusive_group()
+    gen_hash_group.add_argument(
         "--verify-hash",
         action="store_true",
         help="Check if the hash digest of the testcases matches.",
+    )
+    gen_hash_group.add_argument(
+        "--skip-if-hash-matches",
+        action="store_true",
+        help="Skip testcase generation if existing testcase files and summary already match hash.json.",
     )
 
     # tmt invoke
@@ -202,6 +208,7 @@ def main():
             formatter=formatter,
             context=context,
             verify_hash=args.verify_hash,
+            skip_if_hash_matches=args.skip_if_hash_matches,
             show_reason=args.show_reason,
         )
         return bool(cmd_ret)

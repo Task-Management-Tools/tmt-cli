@@ -2,6 +2,9 @@ from dataclasses import dataclass
 import os
 import hashlib
 import pathlib
+import shutil
+import subprocess
+import sys
 import pytest
 
 from internal.context import TMTContext
@@ -245,3 +248,147 @@ def test_gen(
                     )
 
     # TODO assert that tests are sorted in summary file?
+
+
+def _copy_temp_problem(tmp_path: pathlib.Path, problem_rel_path: str) -> TMTContext:
+    script_dir = pathlib.Path(__file__).parent.parent.resolve()
+    src_dir = pathlib.Path(__file__).parent.resolve() / problem_rel_path
+    dst_dir = tmp_path / "problem"
+    shutil.copytree(src_dir, dst_dir)
+    context = TMTContext(str(dst_dir), str(script_dir))
+    context.config.trusted_step_time_limit_sec = 1.0
+    return context
+
+
+@pytest.fixture
+def generated_problem(
+    tmp_path: pathlib.Path,
+) -> tuple[TMTContext, dict[str, str]]:
+    formatter = TerminalFormatter()
+    context = _copy_temp_problem(tmp_path, "problems/batch/cms-whitediff")
+    command_clean(formatter=formatter, context=context, skip_confirm=True)
+    result = command_gen(
+        formatter=formatter, context=context, verify_hash=False, show_reason=False
+    )
+    assert result
+    return context, result.testcase_hashes
+
+
+def test_gen_skip_if_hash_matches_skips_when_testcases_match(
+    generated_problem: tuple[TMTContext, dict[str, str]],
+):
+    context, expected_hashes = generated_problem
+    context.path.clean_logs()
+
+    result = command_gen(
+        formatter=TerminalFormatter(),
+        context=context,
+        verify_hash=False,
+        skip_if_hash_matches=True,
+        show_reason=False,
+    )
+
+    assert result
+    assert result.skipped
+    assert result.compilation_result == {}
+    assert result.testcase_results == {}
+    assert result.testcase_hashes == expected_hashes
+    assert result.testcase_summary_path == context.path.testcase_summary
+    assert not os.path.exists(context.path.logs)
+
+
+def test_gen_skip_if_hash_matches_regenerates_when_testcase_modified(
+    generated_problem: tuple[TMTContext, dict[str, str]],
+):
+    context, expected_hashes = generated_problem
+    sample_input = os.path.join(context.path.testcases, "1-full-1.in")
+    with open(sample_input, "ab") as f:
+        f.write(b"\nextra\n")
+
+    # Recreate TMTContext because GenerationStep.run_generator mutates recipe commands in place
+    fresh_context = TMTContext(context.path.problem_dir, context.path.script_dir)
+    fresh_context.config.trusted_step_time_limit_sec = 1.0
+    result = command_gen(
+        formatter=TerminalFormatter(),
+        context=fresh_context,
+        verify_hash=False,
+        skip_if_hash_matches=True,
+        show_reason=False,
+    )
+
+    assert result
+    assert not result.skipped
+    assert result.testcase_hashes == expected_hashes
+
+
+def test_gen_skip_if_hash_matches_regenerates_when_summary_missing(
+    generated_problem: tuple[TMTContext, dict[str, str]],
+):
+    context, expected_hashes = generated_problem
+    os.unlink(context.path.testcase_summary)
+
+    # Recreate TMTContext because GenerationStep.run_generator mutates recipe commands in place
+    fresh_context = TMTContext(context.path.problem_dir, context.path.script_dir)
+    fresh_context.config.trusted_step_time_limit_sec = 1.0
+    result = command_gen(
+        formatter=TerminalFormatter(),
+        context=fresh_context,
+        verify_hash=False,
+        skip_if_hash_matches=True,
+        show_reason=False,
+    )
+
+    assert result
+    assert not result.skipped
+    assert result.testcase_hashes == expected_hashes
+    assert os.path.isfile(context.path.testcase_summary)
+
+
+def test_gen_rejects_verify_hash_with_skip_if_hash_matches(tmp_path: pathlib.Path):
+    context = _copy_temp_problem(tmp_path, "problems/batch/cms-whitediff")
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        command_gen(
+            formatter=TerminalFormatter(),
+            context=context,
+            verify_hash=True,
+            skip_if_hash_matches=True,
+            show_reason=False,
+        )
+
+    tmt_py = pathlib.Path(__file__).parent.parent.resolve() / "tmt.py"
+    proc = subprocess.run(
+        [sys.executable, str(tmt_py), "gen", "--verify-hash", "--skip-if-hash-matches"],
+        cwd=context.path.problem_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "not allowed with argument" in proc.stderr
+
+
+def test_gen_skip_if_hash_matches_cli_regenerates_then_skips(tmp_path: pathlib.Path):
+    context = _copy_temp_problem(tmp_path, "problems/batch/cms-whitediff")
+    command_clean(formatter=TerminalFormatter(), context=context, skip_confirm=True)
+    if os.path.exists(context.path.testcases_hashes):
+        os.unlink(context.path.testcases_hashes)
+    tmt_py = pathlib.Path(__file__).parent.parent.resolve() / "tmt.py"
+
+    first_proc = subprocess.run(
+        [sys.executable, str(tmt_py), "gen", "--skip-if-hash-matches"],
+        cwd=context.path.problem_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert first_proc.returncode == 0
+    assert "Regenerating" in first_proc.stdout
+    assert os.path.isfile(context.path.testcases_hashes)
+
+    second_proc = subprocess.run(
+        [sys.executable, str(tmt_py), "gen", "--skip-if-hash-matches"],
+        cwd=context.path.problem_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert second_proc.returncode == 0
+    assert "Skipping generation" in second_proc.stdout
