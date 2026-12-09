@@ -1,6 +1,7 @@
 from .verifier import TMTVerifyIssue, TMTVerifyIssueType, Verifier
 from .verdicts import VerdictsVerifier
 from .config import ConfigVerifier
+from .hash import HashVerifier
 
 __all__ = [
     "TMTVerifyIssue",
@@ -8,4 +9,5 @@ __all__ = [
     "Verifier",
     "VerdictsVerifier",
     "ConfigVerifier",
+    "HashVerifier",
 ]
