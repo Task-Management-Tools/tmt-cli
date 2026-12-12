@@ -11,6 +11,5 @@ class HashVerifier(Verifier):
     }
 
     def verify(self):
-        issues, _ = verify_existing_testcase_hashes(self.context)
-        for issue in issues:
+        for issue in verify_existing_testcase_hashes(self.context):
             self.add_issue(issue.code, issue.related_file, issue.message)
