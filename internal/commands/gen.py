@@ -34,6 +34,7 @@ from internal.testcase_hash import (
     dump_testcase_hashes,
     find_duplicate_input_hashes,
     load_testcase_hashes,
+    verify_existing_testcase_hashes,
 )
 
 
@@ -158,6 +159,7 @@ class CommandGenSummary:
         self.compilation_result: dict[CompilationSlot, CompilationResult] = {}
 
         self.hash_mismatch: bool = False
+        self.skipped: bool = False
 
     def __bool__(self):
         def is_compilation_error(cresult: CompilationResult | None):
@@ -173,12 +175,36 @@ class CommandGenSummary:
 
 
 def command_gen(
-    *, formatter: Formatter, context: TMTContext, verify_hash: bool, show_reason: bool
+    *,
+    formatter: Formatter,
+    context: TMTContext,
+    verify_hash: bool,
+    show_reason: bool,
+    skip_if_hash_matches: bool = False,
 ) -> CommandGenSummary:
     """Generate test cases in the given directory."""
-    context.set_log_directory(context.path.logs_generation)
+    if verify_hash and skip_if_hash_matches:
+        raise ValueError("verify_hash and skip_if_hash_matches are mutually exclusive.")
 
     summary = CommandGenSummary()
+
+    if skip_if_hash_matches:
+        if next(verify_existing_testcase_hashes(context), None) is None:
+            formatter.println(
+                formatter.ANSI_GREEN,
+                "Existing testcases match hash.json. Skipping generation.",
+                formatter.ANSI_RESET,
+            )
+            summary.skipped = True
+            summary.testcase_summary_path = context.path.testcase_summary
+            with open(context.path.testcases_hashes, "r", encoding="utf-8") as f:
+                summary.testcase_hashes = load_testcase_hashes(f)
+            return summary
+        formatter.println(
+            "Existing testcases are missing or do not match hash.json. Regenerating..."
+        )
+
+    context.set_log_directory(context.path.logs_generation)
 
     # TODO when multiprocess generation is used, reflect this sandbox usage
     sandbox = SandboxDirectory(context.path.default_sandbox)

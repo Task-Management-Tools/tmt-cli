@@ -62,9 +62,12 @@ problem-root/
 ## Commands
 
 - `tmt gen` compiles the required binaries and generates testcases based on `recipe`.
-  - `[--verify-hash]` regenerates testcases and compares testcase SHA-256 hashes to existing `testcases/hash.json`. Aborts if `hash.json` doesn't exist or the hashes are different.
+  - `[--verify-hash]` regenerates testcases and compares testcase SHA-256 hashes to existing `testcases/hash.json`. Aborts if `hash.json` doesn't exist or the hashes are different. Mutually exclusive with `--skip-if-hash-matches`.
     - The `hash.json` file will be generated (or overwritten) if `--verify-hash` is not specified.
     - We recommend tracking `hash.json` in git (or any VCS you're using).
+  - `[--skip-if-hash-matches]` checks whether existing testcase files and `testcases/summary` already match `testcases/hash.json` and `recipe`, skipping compilation and generation if they do. Mutually exclusive with `--verify-hash`.
+    - Note: This only checks existing testcase files against `hash.json` and does not detect uncommitted edits to generators or reference solutions.
+    - If you want to skip when matching and strictly verify without overwriting `hash.json` otherwise, run `tmt verify hash || tmt gen --verify-hash`.
   - `[-r|--show-reason]` prints generator/validator/checker failure reasons verbosely.
 - `tmt invoke solutions/correct.cpp` compiles the submission `solutions/correct.cpp` and runs it against the generated testcases.
   - `[-r|--show-reason]` prints submission failure reasons verbosely.
