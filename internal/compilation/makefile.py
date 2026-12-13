@@ -123,6 +123,7 @@ def make_compile_target(
     Compile the specific source file into the target executable recognized by a langauge that recognizes in the directory.
 
     This function assumes the directory is already set up for running make: it can be roughly thought as just running make in that directory with appropriate settings and returns the captured output.
+    Optional ``extra_compile_flags`` are appended to ``CXXFLAGS`` for C++ targets.
     """
 
     compilation_time_limit_sec = context.config.compile_time_limit_sec
@@ -141,11 +142,23 @@ def make_compile_target(
 
     lang = lang_type(context)
     make_info = lang.get_make_target_command(executable_stack_size_mib)
-    extra_env = dict(make_info.extra_env)
-    if extra_compile_flags and "CXXFLAGS" in extra_env:
-        extra_env["CXXFLAGS"] = " ".join(
-            [extra_env["CXXFLAGS"], *extra_compile_flags]
-        ).strip()
+    merged_env = make_info.extra_env | os.environ
+    if extra_compile_flags and "CXXFLAGS" in make_info.extra_env:
+        base_cxxflags = merged_env.get("CXXFLAGS", "")
+        merged_env["CXXFLAGS"] = " ".join([base_cxxflags, *extra_compile_flags]).strip()
+
+    # Invalidate cached target executable if extra compile flags changed
+    build_dir = os.path.join(directory, "build")
+    flags_stamp_file = os.path.join(build_dir, f"{target}.flags")
+    flags_signature = " ".join(extra_compile_flags or ())
+    executable_file = os.path.join(build_dir, target + lang.executable_extension)
+    if os.path.isfile(executable_file):
+        prev_signature = ""
+        if os.path.isfile(flags_stamp_file):
+            with open(flags_stamp_file, "r") as f:
+                prev_signature = f.read()
+        if prev_signature != flags_signature:
+            os.remove(executable_file)
 
     command = _get_make() + [
         "--no-print-directory",
@@ -161,8 +174,7 @@ def make_compile_target(
         "stderr": subprocess.PIPE,
         "time_limit_sec": compilation_time_limit_sec,
         "memory_limit_mib": compilation_memory_limit_mib,
-        "env": extra_env
-        | os.environ
+        "env": merged_env
         | {
             "SRCS": " ".join(sources),
             "TARGET_NAME": target,
@@ -183,11 +195,11 @@ def make_compile_target(
     else:
         verdict = CompilationOutcome.SUCCESS
 
-    executable_file = os.path.join(
-        directory, "build", target + lang.executable_extension
-    )
     if not os.path.isfile(executable_file):
         executable_file = None
+    elif verdict is CompilationOutcome.SUCCESS:
+        with open(flags_stamp_file, "w") as f:
+            f.write(flags_signature)
     return SingleCompilationResult(
         verdict=verdict,
         standard_output=stdout,

@@ -6,7 +6,7 @@ from typing import Any, Literal, TypeAlias, TypeVar, cast
 from internal.utils import assert_never
 
 from .answer import AnswerGeneration, parse_answer_generation
-from .checker import Checker, parse_checker
+from .checker import Checker, CheckerType, parse_checker
 from .interactor import Interactor, parse_interactor
 from .manager import Manager, parse_manager
 from .parser import (
@@ -173,18 +173,36 @@ class _ConfigDictParser(DictParser):
         if isinstance(checker, Checker) and isinstance(
             judge_convention, JudgeConvention
         ):
+            is_tioj = judge_convention in (
+                JudgeConvention.TIOJ_OLD,
+                JudgeConvention.TIOJ_NEW,
+            )
+            has_err = False
             if judge_convention is JudgeConvention.CMS and checker.arguments:
-                return self.add_err(
+                self.add_err(
                     f"Config 'checker.arguments' must be empty when 'judge_convention' is '{judge_convention.value}'."
                 )
-            if (
-                judge_convention
-                not in (JudgeConvention.TIOJ_OLD, JudgeConvention.TIOJ_NEW)
-                and checker.judge_abnormally_terminated
-            ):
-                return self.add_err(
-                    f"Config 'checker.judge_abnormally_terminated' is only supported for TIOJ judge conventions, not '{judge_convention.value}'."
+                has_err = True
+            elif is_tioj and checker.type is CheckerType.CUSTOM and checker.arguments:
+                self.add_err(
+                    f"Config 'checker.arguments' must be empty for custom checkers when 'judge_convention' is '{judge_convention.value}'."
                 )
+                has_err = True
+
+            if checker.judge_abnormally_terminated:
+                if not is_tioj:
+                    self.add_err(
+                        f"Config 'checker.judge_abnormally_terminated' is only supported for TIOJ judge conventions, not '{judge_convention.value}'."
+                    )
+                    has_err = True
+                elif checker.type is CheckerType.DEFAULT:
+                    self.add_err(
+                        "Config 'checker.judge_abnormally_terminated' cannot be true when 'checker.type' is 'default'."
+                    )
+                    has_err = True
+
+            if has_err:
+                return self.errors
         return checker
 
 

@@ -1,11 +1,15 @@
 import copy
+import dataclasses
 import json
 import math
 import os
 import resource
 import shutil
-import typing
+import subprocess
+from abc import abstractmethod
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO, ClassVar, TypeGuard
 
 from internal.compilation import (
     get_run_single_command,
@@ -21,17 +25,23 @@ from internal.outcomes import (
     EvaluationResult,
     EvaluationStats,
 )
-from internal.process import Process, wait_procs
+from internal.process import Process, ProcessStats, wait_procs
 from internal.steps.utils import requires_sandbox
 
 from .base import CheckerStep
 
+_DIFF_CONTEXT_RADIUS = 40
+_DIFF_MAX_LEN = _DIFF_CONTEXT_RADIUS * 2
+_STRICT_CHUNK_SIZE = 65536
+_US_PER_SEC = 1_000_000
+_KIB_PER_MIB = 1024
+_SCORE_SCALE = 100.0
 _MAX_MESSAGE_LEN = 32768
 _MAX_SCORE = 1_000_000.0
 _LINE_WHITES = b" \n\r\t"
 _FLOAT_MARKERS = b".eExXnN"
 
-_TIOJ_ABR_TO_OUTCOME: dict[str, EvaluationOutcome] = {
+_TIOJ_VERDICT_TO_OUTCOME: dict[str, EvaluationOutcome] = {
     "AC": EvaluationOutcome.ACCEPTED,
     "WA": EvaluationOutcome.WRONG,
     "TLE": EvaluationOutcome.TIMEOUT,
@@ -44,6 +54,39 @@ _TIOJ_ABR_TO_OUTCOME: dict[str, EvaluationOutcome] = {
     "EE": EvaluationOutcome.CHECKER_FAILED,
 }
 
+_LANGUAGE_TO_TIOJ_COMPILER: dict[type, str] = {
+    languages.LanguageCpp: "c++20",
+    languages.LanguagePython3: "python3",
+    languages.LanguageJava: "java",
+    languages.LanguageKotlin: "kotlin",
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class _DefaultScoringConfig:
+    mode: str
+    subtype: str
+    threshold: float
+
+
+@dataclasses.dataclass(frozen=True)
+class _CheckerInvocation:
+    args: list[str]
+    stdin_redirect: str | None = None
+    env: dict[str, str] | None = None
+
+
+def _sec_to_us(sec: float) -> int:
+    return int(round(sec * _US_PER_SEC))
+
+
+def _is_finite_number(val: object) -> TypeGuard[int | float]:
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+    )
+
 
 def _truncate_diff(ans: bytes, usr: bytes) -> str:
     pos = 0
@@ -52,18 +95,41 @@ def _truncate_diff(ans: bytes, usr: bytes) -> str:
         pos += 1
 
     def _slice(data: bytes) -> str:
-        if pos <= 40 or len(data) <= 80:
+        if len(data) <= _DIFF_MAX_LEN:
             return data.decode(errors="ignore")
-        part = data[pos - 40 : pos + 40].decode(errors="ignore")
-        suffix = "..." if len(data) > pos + 40 else ""
+        if pos <= _DIFF_CONTEXT_RADIUS:
+            return f"{data[:_DIFF_MAX_LEN].decode(errors='ignore')}..."
+        part = data[pos - _DIFF_CONTEXT_RADIUS : pos + _DIFF_CONTEXT_RADIUS].decode(
+            errors="ignore"
+        )
+        suffix = "..." if len(data) > pos + _DIFF_CONTEXT_RADIUS else ""
         return f"...{part}{suffix}"
 
     return f"Expected: {_slice(ans)} | Got: {_slice(usr)}"
 
 
-def _line_compare(
-    ans_io: typing.BinaryIO, usr_io: typing.BinaryIO
+def _check_trailing_empty(
+    stream: BinaryIO,
+    first_raw: bytes,
+    line: int,
+    is_nonempty: Callable[[bytes], bool],
+    eof_message: Callable[[int], str],
 ) -> tuple[float, EvaluationOutcome, str]:
+    raw = first_raw
+    while raw != b"":
+        if is_nonempty(raw):
+            return 0.0, EvaluationOutcome.WRONG, eof_message(line)
+        line += 1
+        raw = stream.readline()
+    return 1.0, EvaluationOutcome.ACCEPTED, ""
+
+
+def _line_compare(
+    ans_io: BinaryIO, usr_io: BinaryIO
+) -> tuple[float, EvaluationOutcome, str]:
+    def _is_nonempty(raw: bytes) -> bool:
+        return raw.rstrip(_LINE_WHITES) != b""
+
     line = 1
     while True:
         a_raw = ans_io.readline()
@@ -71,25 +137,18 @@ def _line_compare(
         if a_raw == b"" and u_raw == b"":
             return 1.0, EvaluationOutcome.ACCEPTED, ""
         if a_raw == b"":
-            user_lines = line - 1
-            while u_raw != b"":
-                if u_raw.rstrip(_LINE_WHITES) != b"":
-                    return 0.0, EvaluationOutcome.WRONG, f"Unexpected line {line}"
-                line += 1
-                u_raw = usr_io.readline()
-            return 1.0, EvaluationOutcome.ACCEPTED, ""
+            return _check_trailing_empty(
+                usr_io, u_raw, line, _is_nonempty, lambda ln: f"Unexpected line {ln}"
+            )
         if u_raw == b"":
             user_lines = line - 1
-            while a_raw != b"":
-                if a_raw.rstrip(_LINE_WHITES) != b"":
-                    return (
-                        0.0,
-                        EvaluationOutcome.WRONG,
-                        f"Unexpected EOF after line {user_lines}",
-                    )
-                line += 1
-                a_raw = ans_io.readline()
-            return 1.0, EvaluationOutcome.ACCEPTED, ""
+            return _check_trailing_empty(
+                ans_io,
+                a_raw,
+                line,
+                _is_nonempty,
+                lambda _: f"Unexpected EOF after line {user_lines}",
+            )
 
         a_line = a_raw.rstrip(_LINE_WHITES)
         u_line = u_raw.rstrip(_LINE_WHITES)
@@ -103,13 +162,12 @@ def _line_compare(
 
 
 def _strict_compare(
-    ans_io: typing.BinaryIO, usr_io: typing.BinaryIO
+    ans_io: BinaryIO, usr_io: BinaryIO
 ) -> tuple[float, EvaluationOutcome, str]:
-    chunk_size = 65536
     pos = 0
     while True:
-        buf1 = ans_io.read(chunk_size)
-        buf2 = usr_io.read(chunk_size)
+        buf1 = ans_io.read(_STRICT_CHUNK_SIZE)
+        buf2 = usr_io.read(_STRICT_CHUNK_SIZE)
         if len(buf1) != len(buf2):
             return (
                 0.0,
@@ -130,10 +188,13 @@ def _strict_compare(
 
 
 def _word_compare(
-    ans_io: typing.BinaryIO,
-    usr_io: typing.BinaryIO,
-    cmp_fn: typing.Callable[[bytes, bytes], bool],
+    ans_io: BinaryIO,
+    usr_io: BinaryIO,
+    cmp_fn: Callable[[bytes, bytes], bool],
 ) -> tuple[float, EvaluationOutcome, str]:
+    def _is_nonempty(raw: bytes) -> bool:
+        return bool(raw.split())
+
     line = 1
     while True:
         a_raw = ans_io.readline()
@@ -141,24 +202,18 @@ def _word_compare(
         if a_raw == b"" and u_raw == b"":
             return 1.0, EvaluationOutcome.ACCEPTED, ""
         if a_raw == b"":
-            while u_raw != b"":
-                if u_raw.split():
-                    return 0.0, EvaluationOutcome.WRONG, f"Unexpected line {line}"
-                line += 1
-                u_raw = usr_io.readline()
-            return 1.0, EvaluationOutcome.ACCEPTED, ""
+            return _check_trailing_empty(
+                usr_io, u_raw, line, _is_nonempty, lambda ln: f"Unexpected line {ln}"
+            )
         if u_raw == b"":
             user_lines = line - 1
-            while a_raw != b"":
-                if a_raw.split():
-                    return (
-                        0.0,
-                        EvaluationOutcome.WRONG,
-                        f"Unexpected EOF after line {user_lines}",
-                    )
-                line += 1
-                a_raw = ans_io.readline()
-            return 1.0, EvaluationOutcome.ACCEPTED, ""
+            return _check_trailing_empty(
+                ans_io,
+                a_raw,
+                line,
+                _is_nonempty,
+                lambda _: f"Unexpected EOF after line {user_lines}",
+            )
 
         a_words = a_raw.split()
         u_words = u_raw.split()
@@ -184,9 +239,7 @@ def _word_compare(
         line += 1
 
 
-def _make_float_cmp(
-    subtype: str, threshold: float
-) -> typing.Callable[[bytes, bytes], bool]:
+def _make_float_cmp(subtype: str, threshold: float) -> Callable[[bytes, bytes], bool]:
     def _cmp(ans_tok: bytes, usr_tok: bytes) -> bool:
         if not any(ch in ans_tok for ch in _FLOAT_MARKERS):
             return ans_tok == usr_tok
@@ -196,6 +249,10 @@ def _make_float_cmp(
         except ValueError:
             return ans_tok == usr_tok
         if math.isnan(fans) or math.isnan(fusr):
+            return False
+        if fans == fusr:
+            return True
+        if math.isinf(fans) or math.isinf(fusr):
             return False
         diff = abs(fans - fusr)
         if subtype == "absolute":
@@ -209,26 +266,25 @@ def _make_float_cmp(
 
 def _parse_default_scoring_args(
     arguments: list[str],
-) -> tuple[str, str, float] | str:
+) -> _DefaultScoringConfig | str:
     mode = "line"
     subtype = "absolute-relative"
     threshold = 1e-6
 
+    # 'verbose' is accepted anywhere as a no-op for TIOJ compatibility
+    filtered = [arg for arg in arguments if arg != "verbose"]
     i = 0
-    while i < len(arguments):
-        arg = arguments[i]
+    while i < len(filtered):
+        mode = filtered[i]
         i += 1
-        if arg == "verbose":
-            continue
-        mode = arg
-        if mode == "float-diff" and i < len(arguments):
-            subtype = arguments[i]
+        if mode == "float-diff" and i < len(filtered):
+            subtype = filtered[i]
             i += 1
-            if i < len(arguments):
+            if i < len(filtered):
                 try:
-                    threshold = float(arguments[i])
+                    threshold = float(filtered[i])
                 except ValueError:
-                    return f"Invalid float-diff threshold: {arguments[i]}"
+                    return f"Invalid float-diff threshold: {filtered[i]}"
                 i += 1
 
     if mode not in ("line", "strict", "white-diff", "float-diff"):
@@ -236,34 +292,35 @@ def _parse_default_scoring_args(
     if mode == "float-diff":
         if subtype not in ("absolute", "relative", "absolute-relative"):
             return f"Unknown TIOJ float-diff subtype: {subtype}"
-        if math.isnan(threshold) or threshold < 0:
+        if not math.isfinite(threshold) or threshold < 0:
             return f"Invalid float-diff threshold: {threshold}"
-    return mode, subtype, threshold
+    return _DefaultScoringConfig(mode=mode, subtype=subtype, threshold=threshold)
 
 
-def tioj_default_compare(
-    output_io: typing.BinaryIO,
-    answer_io: typing.BinaryIO,
+def _tioj_default_compare(
+    output_io: BinaryIO,
+    answer_io: BinaryIO,
     arguments: list[str],
 ) -> tuple[float, EvaluationOutcome, str]:
     parsed = _parse_default_scoring_args(arguments)
     if isinstance(parsed, str):
         return 0.0, EvaluationOutcome.CHECKER_FAILED, parsed
 
-    mode, subtype, threshold = parsed
-    if mode == "strict":
+    if parsed.mode == "strict":
         return _strict_compare(answer_io, output_io)
-    if mode == "line":
+    if parsed.mode == "line":
         return _line_compare(answer_io, output_io)
-    if mode == "white-diff":
+    if parsed.mode == "white-diff":
         return _word_compare(answer_io, output_io, lambda a, u: a == u)
-    return _word_compare(answer_io, output_io, _make_float_cmp(subtype, threshold))
+    return _word_compare(
+        answer_io, output_io, _make_float_cmp(parsed.subtype, parsed.threshold)
+    )
 
 
 class _TIOJCheckerStepBase(CheckerStep):
     """Shared base for TIOJ old-style and new-style checker steps."""
 
-    _extra_compile_flags: list[str] = []
+    _extra_compile_flags: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -293,7 +350,7 @@ class _TIOJCheckerStepBase(CheckerStep):
             sources=[self.context.config.checker.filename],
             target="checker",
             executable_stack_size_mib=self.limits.trusted_step_memory_limit_mib,
-            extra_compile_flags=self._extra_compile_flags or None,
+            extra_compile_flags=list(self._extra_compile_flags) or None,
         )
 
         if compile_result.verdict is CompilationOutcome.SUCCESS:
@@ -303,11 +360,11 @@ class _TIOJCheckerStepBase(CheckerStep):
 
         return compile_result
 
-    def clean_up(self):
+    def clean_up(self) -> None:
         make_clean(directory=self.context.path.checker)
 
     @staticmethod
-    def _outcome_to_tioj_abr(verdict: EvaluationOutcome, *, is_old: bool) -> str:
+    def _outcome_to_tioj_verdict(verdict: EvaluationOutcome, *, is_old: bool) -> str:
         match verdict:
             case (
                 EvaluationOutcome.RUN_SUCCESS
@@ -331,21 +388,13 @@ class _TIOJCheckerStepBase(CheckerStep):
     @staticmethod
     def _normalize_score(raw_score: float) -> float:
         clamped = max(-_MAX_SCORE, min(_MAX_SCORE, raw_score))
-        return clamped / 100.0
+        return clamped / _SCORE_SCALE
 
     def _get_compiler_name(self, submission_file: str | None) -> str:
         if submission_file is None:
             return ""
         lang_type = recognize_language([submission_file], self.context)
-        if lang_type is languages.LanguageCpp:
-            return "c++20"
-        if lang_type is languages.LanguagePython3:
-            return "python3"
-        if lang_type is languages.LanguageJava:
-            return "java"
-        if lang_type is languages.LanguageKotlin:
-            return "kotlin"
-        return ""
+        return _LANGUAGE_TO_TIOJ_COMPILER.get(lang_type, "") if lang_type else ""
 
     def _prepare_user_files(self, stats: EvaluationStats) -> tuple[str, str]:
         assert self.sandbox is not None
@@ -382,7 +431,7 @@ class _TIOJCheckerStepBase(CheckerStep):
                 open(stats.output_file, "rb") as output_io,
                 open(answer_file, "rb") as answer_io,
             ):
-                score, verdict, feedback = tioj_default_compare(
+                score, verdict, feedback = _tioj_default_compare(
                     output_io, answer_io, self.arguments
                 )
         except Exception as e:
@@ -405,80 +454,25 @@ class _TIOJCheckerStepBase(CheckerStep):
             checker_ran=True,
         )
 
+    @abstractmethod
+    def _prepare_invocation(
+        self,
+        stats: EvaluationStats,
+        codename: str,
+        input_file: str,
+        answer_file: str,
+        user_output_file: str,
+        user_code_file: str,
+        compiler_name: str,
+        td_index: int,
+    ) -> _CheckerInvocation:
+        pass
 
-class TIOJOldCheckerStep(_TIOJCheckerStepBase):
-    """
-    CheckerStep implementing TIOJ old-style special judge behavior (`old-tioj`).
-
-    Invocation:
-        checker <user_output> <input> <answer> <compiler> <user_code> <stage> < meta_old
-    """
-
-    @staticmethod
-    def _parse_old_output(
-        output_text: str, run_stats
-    ) -> tuple[float, EvaluationOutcome]:
-        tokens = output_text.split()
-        if not tokens:
-            return 0.0, EvaluationOutcome.WRONG
-
-        try:
-            first = int(tokens[0])
-        except ValueError:
-            return 0.0, EvaluationOutcome.WRONG
-
-        if first != 0:
-            return 0.0, EvaluationOutcome.WRONG
-
-        verdict = EvaluationOutcome.ACCEPTED
-        score = 1.0
-        score_overriden = False
-
-        idx = 1
-        while idx < len(tokens):
-            cmd = tokens[idx]
-            idx += 1
-            if cmd == "SPECJUDGE_OVERRIDE_SCORE" and idx < len(tokens):
-                try:
-                    raw = float(tokens[idx])
-                except ValueError:
-                    break
-                idx += 1
-                if math.isfinite(raw):
-                    score = _TIOJCheckerStepBase._normalize_score(raw)
-                    score_overriden = True
-            elif cmd == "SPECJUDGE_OVERRIDE_VERDICT" and idx < len(tokens):
-                abr = tokens[idx]
-                idx += 1
-                mapped = _TIOJ_ABR_TO_OUTCOME.get(abr)
-                if mapped is not None:
-                    verdict = mapped
-                    if not score_overriden and verdict is EvaluationOutcome.ACCEPTED:
-                        score = 1.0
-            elif cmd == "SPECJUDGE_OVERRIDE_TIME_US" and idx < len(tokens):
-                try:
-                    time_us = int(tokens[idx])
-                except ValueError:
-                    break
-                idx += 1
-                run_stats.cpu_time_sec = time_us / 1_000_000.0
-            elif cmd == "SPECJUDGE_OVERRIDE_VSS_KIB" and idx < len(tokens):
-                try:
-                    int(tokens[idx])
-                except ValueError:
-                    break
-                idx += 1
-            elif cmd == "SPECJUDGE_OVERRIDE_RSS_KIB" and idx < len(tokens):
-                try:
-                    rss_kib = int(tokens[idx])
-                except ValueError:
-                    break
-                idx += 1
-                run_stats.max_memory_kib = rss_kib
-            else:
-                break
-
-        return score, verdict
+    @abstractmethod
+    def _parse_checker_output(
+        self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
+    ) -> tuple[float, EvaluationOutcome, str]:
+        pass
 
     @requires_sandbox
     def run_checker(
@@ -488,9 +482,8 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
     ) -> EvaluationResult:
         assert self.sandbox is not None
 
-        if (
-            stats.verdict is not EvaluationOutcome.RUN_SUCCESS
-            and not self.judge_abnormally_terminated
+        if stats.verdict is not EvaluationOutcome.RUN_SUCCESS and (
+            self.use_default_checker or not self.judge_abnormally_terminated
         ):
             return EvaluationResult(
                 codename=stats.codename,
@@ -519,12 +512,16 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
         compiler_name = self._get_compiler_name(stats.submission_file)
         td_index = self._testcase_index.get(codename, 0)
 
-        meta_file = self.sandbox.checker.file(f"{codename}.meta.in")
-        orig_verdict = self._outcome_to_tioj_abr(stats.verdict, is_old=True)
-        time_us = int(round(stats.run_stats.cpu_time_sec * 1_000_000))
-        rss_kib = max(0, stats.run_stats.max_memory_kib)
-        with open(meta_file, "w") as f:
-            f.write(f"{orig_verdict}\n{td_index}\n{time_us}\n0\n{rss_kib}\n")
+        invocation = self._prepare_invocation(
+            stats=stats,
+            codename=codename,
+            input_file=input_file,
+            answer_file=answer_file,
+            user_output_file=user_output_file,
+            user_code_file=user_code_file,
+            compiler_name=compiler_name,
+            td_index=td_index,
+        )
 
         assert self.compiled_checker_path is not None
         checker_exec_command = get_run_single_command(
@@ -535,23 +532,18 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
         )
         assert checker_exec_command is not None
 
+        checker_dir = self.sandbox.checker.path
         checker_out_file = self.sandbox.checker.file(f"{codename}.check.out")
         checker_err_file = self.sandbox.checker.file(f"{codename}.check.err")
 
         checker_process = Process(
-            checker_exec_command
-            + [
-                user_output_file,
-                input_file,
-                answer_file,
-                compiler_name,
-                user_code_file,
-                "0",
-            ],
-            preexec_fn=lambda: os.chdir(self.sandbox.checker.path),
-            stdin_redirect=meta_file,
+            checker_exec_command + invocation.args,
+            preexec_fn=lambda: os.chdir(checker_dir),
+            stdin=subprocess.DEVNULL if invocation.stdin_redirect is None else None,
+            stdin_redirect=invocation.stdin_redirect,
             stdout_redirect=checker_out_file,
             stderr_redirect=checker_err_file,
+            env=invocation.env,
             time_limit_sec=self.limits.trusted_step_time_limit_sec,
             memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
             output_limit_mib=self.limits.trusted_step_output_limit_mib,
@@ -566,18 +558,25 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
         )
 
         run_stats = copy.copy(stats.run_stats)
-        reason = ""
+        stderr_text = ""
         if os.path.isfile(checker_err_file):
             with open(checker_err_file, "r", errors="replace") as f:
-                reason = f.read().strip()
+                stderr_text = f.read().strip()
 
         if checker_process.is_timedout:
-            score, verdict = 0.0, EvaluationOutcome.CHECKER_TIMEDOUT
+            score, verdict, reason = (
+                0.0,
+                EvaluationOutcome.CHECKER_TIMEDOUT,
+                stderr_text,
+            )
         elif checker_process.is_signaled_exit or checker_process.exit_code != 0:
-            score, verdict = 0.0, EvaluationOutcome.CHECKER_CRASHED
+            score, verdict, reason = 0.0, EvaluationOutcome.CHECKER_CRASHED, stderr_text
         else:
             with open(checker_out_file, "r", errors="replace") as f:
-                score, verdict = self._parse_old_output(f.read(), run_stats)
+                stdout_text = f.read()
+            score, verdict, reason = self._parse_checker_output(
+                stdout_text, stderr_text, run_stats
+            )
 
         return EvaluationResult(
             codename=stats.codename,
@@ -590,6 +589,114 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
         )
 
 
+class TIOJOldCheckerStep(_TIOJCheckerStepBase):
+    """
+    CheckerStep implementing TIOJ old-style special judge behavior (`old-tioj`).
+
+    Invocation:
+        checker <user_output> <input> <answer> <compiler> <user_code> <stage> < meta_old
+    """
+
+    def _prepare_invocation(
+        self,
+        stats: EvaluationStats,
+        codename: str,
+        input_file: str,
+        answer_file: str,
+        user_output_file: str,
+        user_code_file: str,
+        compiler_name: str,
+        td_index: int,
+    ) -> _CheckerInvocation:
+        assert self.sandbox is not None
+        meta_file = self.sandbox.checker.file(f"{codename}.meta.in")
+        orig_verdict = self._outcome_to_tioj_verdict(stats.verdict, is_old=True)
+        time_us = _sec_to_us(stats.run_stats.cpu_time_sec)
+        rss_kib = max(0, stats.run_stats.max_memory_kib)
+        with open(meta_file, "w") as f:
+            f.write(f"{orig_verdict}\n{td_index}\n{time_us}\n0\n{rss_kib}\n")
+
+        return _CheckerInvocation(
+            args=[
+                user_output_file,
+                input_file,
+                answer_file,
+                compiler_name,
+                user_code_file,
+                "0",
+            ],
+            stdin_redirect=meta_file,
+        )
+
+    def _parse_checker_output(
+        self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
+    ) -> tuple[float, EvaluationOutcome, str]:
+        tokens = stdout_text.split()
+        if not tokens:
+            return 0.0, EvaluationOutcome.WRONG, stderr_text
+
+        try:
+            first = int(tokens[0])
+        except ValueError:
+            return 0.0, EvaluationOutcome.WRONG, stderr_text
+
+        if first != 0:
+            return 0.0, EvaluationOutcome.WRONG, stderr_text
+
+        verdict = EvaluationOutcome.ACCEPTED
+        score = 1.0
+        score_overridden = False
+
+        idx = 1
+        while idx < len(tokens):
+            cmd = tokens[idx]
+            idx += 1
+            if cmd == "SPECJUDGE_OVERRIDE_SCORE" and idx < len(tokens):
+                try:
+                    raw = float(tokens[idx])
+                except ValueError:
+                    break
+                idx += 1
+                if math.isfinite(raw):
+                    score = self._normalize_score(raw)
+                    score_overridden = True
+            elif cmd == "SPECJUDGE_OVERRIDE_VERDICT" and idx < len(tokens):
+                verdict_str = tokens[idx]
+                idx += 1
+                mapped = _TIOJ_VERDICT_TO_OUTCOME.get(verdict_str)
+                if mapped is not None:
+                    verdict = mapped
+                    if not score_overridden:
+                        score = 1.0 if verdict is EvaluationOutcome.ACCEPTED else 0.0
+            elif cmd == "SPECJUDGE_OVERRIDE_TIME_US" and idx < len(tokens):
+                try:
+                    time_us = int(tokens[idx])
+                except ValueError:
+                    break
+                idx += 1
+                run_stats.cpu_time_sec = time_us / _US_PER_SEC
+                run_stats.timer_triggered = False
+            elif cmd == "SPECJUDGE_OVERRIDE_VSS_KIB" and idx < len(tokens):
+                # ProcessStats does not track VSS, but the integer token must still be validated and consumed.
+                try:
+                    int(tokens[idx])
+                except ValueError:
+                    break
+                idx += 1
+            elif cmd == "SPECJUDGE_OVERRIDE_RSS_KIB" and idx < len(tokens):
+                try:
+                    rss_kib = int(tokens[idx])
+                except ValueError:
+                    break
+                idx += 1
+                run_stats.max_memory_kib = rss_kib
+                run_stats.max_memory_upper_bound_kib = 0
+            else:
+                break
+
+        return score, verdict, stderr_text
+
+
 class TIOJNewCheckerStep(_TIOJCheckerStepBase):
     """
     CheckerStep implementing TIOJ new-style special judge behavior (`new-tioj`).
@@ -598,14 +705,106 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
         checker <meta_json_file>
     """
 
-    _extra_compile_flags = ["-DTIOJ_NEW_SPECJUDGE"]
+    _extra_compile_flags: ClassVar[tuple[str, ...]] = ("-DTIOJ_NEW_SPECJUDGE",)
 
-    @staticmethod
-    def _parse_new_output(
-        output_text: str, run_stats
+    def _build_meta_dict(
+        self,
+        *,
+        stats: EvaluationStats,
+        input_file: str,
+        answer_file: str,
+        user_output_file: str,
+        user_code_file: str,
+        compiler_name: str,
+        td_index: int,
+        tempdir_path: str,
+    ) -> dict:
+        sol_cfg = self.context.config.solution
+        output_limit_kib = (
+            0
+            if sol_cfg.output_limit_mib == resource.RLIM_INFINITY
+            else sol_cfg.output_limit_mib * _KIB_PER_MIB
+        )
+        time_us = _sec_to_us(stats.run_stats.cpu_time_sec)
+        real_us = _sec_to_us(stats.run_stats.wall_clock_time_sec)
+        rss_kib = max(0, stats.run_stats.max_memory_kib)
+
+        return {
+            "input_file": input_file,
+            "answer_file": answer_file,
+            "user_output_file": user_output_file,
+            "user_code_file": user_code_file,
+            "problem_id": 0,
+            "contest_id": 0,
+            "submission_id": 0,
+            "submitter_id": 0,
+            "submitter_name": "",
+            "submitter_nickname": "",
+            "submission_time": 0,
+            "compiler": compiler_name,
+            "testdata_index": td_index,
+            "current_stage": 0,
+            "original_verdict": self._outcome_to_tioj_verdict(
+                stats.verdict, is_old=False
+            ),
+            "current_time_us": time_us,
+            "message_type": "",
+            "message": "",
+            "tempdir": tempdir_path,
+            "limits": {
+                "time_us": _sec_to_us(sol_cfg.time_limit_sec),
+                "vss_kib": 0,
+                "rss_kib": sol_cfg.memory_limit_mib * _KIB_PER_MIB,
+                "output_kib": output_limit_kib,
+            },
+            "stats": {
+                "exit_code": stats.run_stats.exit_code,
+                "real_us": real_us,
+                "user_us": time_us,
+                "sys_us": 0,
+                "max_rss_kib": rss_kib,
+                "max_vss_kib": 0,
+            },
+        }
+
+    def _prepare_invocation(
+        self,
+        stats: EvaluationStats,
+        codename: str,
+        input_file: str,
+        answer_file: str,
+        user_output_file: str,
+        user_code_file: str,
+        compiler_name: str,
+        td_index: int,
+    ) -> _CheckerInvocation:
+        assert self.sandbox is not None
+        tempdir = self.sandbox.checker.subdir("tmp")
+        tempdir.create()
+
+        meta = self._build_meta_dict(
+            stats=stats,
+            input_file=input_file,
+            answer_file=answer_file,
+            user_output_file=user_output_file,
+            user_code_file=user_code_file,
+            compiler_name=compiler_name,
+            td_index=td_index,
+            tempdir_path=tempdir.path,
+        )
+        meta_file = self.sandbox.checker.file(f"{codename}.meta.json")
+        with open(meta_file, "w") as f:
+            json.dump(meta, f)
+
+        env = os.environ.copy()
+        env["TMPDIR"] = tempdir.path
+        return _CheckerInvocation(args=[meta_file], env=env)
+
+    def _parse_checker_output(
+        self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
     ) -> tuple[float, EvaluationOutcome, str]:
         try:
-            data = json.loads(output_text)
+            data = json.loads(stdout_text)
         except json.JSONDecodeError as e:
             return (
                 0.0,
@@ -623,9 +822,15 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
         verdict = EvaluationOutcome.WRONG
         score = 0.0
 
-        verdict_val = data.get("verdict")
-        if isinstance(verdict_val, str):
-            mapped = _TIOJ_ABR_TO_OUTCOME.get(verdict_val)
+        if "verdict" in data:
+            verdict_val = data["verdict"]
+            if not isinstance(verdict_val, str):
+                return (
+                    0.0,
+                    EvaluationOutcome.CHECKER_FAILED,
+                    f"TIOJ verdict must be a string, got {type(verdict_val).__name__}",
+                )
+            mapped = _TIOJ_VERDICT_TO_OUTCOME.get(verdict_val)
             if mapped is None:
                 return (
                     0.0,
@@ -637,24 +842,25 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
                 score = 1.0
 
         score_val = data.get("score")
-        if isinstance(score_val, (int, float)) and not isinstance(score_val, bool):
-            if math.isfinite(score_val):
-                score = _TIOJCheckerStepBase._normalize_score(float(score_val))
+        if _is_finite_number(score_val):
+            score = self._normalize_score(float(score_val))
         elif isinstance(score_val, str):
             try:
                 parsed_score = float(score_val)
                 if math.isfinite(parsed_score):
-                    score = _TIOJCheckerStepBase._normalize_score(parsed_score)
+                    score = self._normalize_score(parsed_score)
             except ValueError:
                 pass
 
         time_us = data.get("time_us")
-        if isinstance(time_us, (int, float)) and not isinstance(time_us, bool):
-            run_stats.cpu_time_sec = int(time_us) / 1_000_000.0
+        if _is_finite_number(time_us):
+            run_stats.cpu_time_sec = int(time_us) / _US_PER_SEC
+            run_stats.timer_triggered = False
 
         rss_kib = data.get("rss_kib")
-        if isinstance(rss_kib, (int, float)) and not isinstance(rss_kib, bool):
+        if _is_finite_number(rss_kib):
             run_stats.max_memory_kib = int(rss_kib)
+            run_stats.max_memory_upper_bound_kib = 0
 
         reason = ""
         msg_type = data.get("message_type")
@@ -663,151 +869,3 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
             reason = msg[:_MAX_MESSAGE_LEN]
 
         return score, verdict, reason
-
-    @requires_sandbox
-    def run_checker(
-        self,
-        stats: EvaluationStats,
-        codename: str,
-    ) -> EvaluationResult:
-        assert self.sandbox is not None
-
-        if (
-            stats.verdict is not EvaluationOutcome.RUN_SUCCESS
-            and not self.judge_abnormally_terminated
-        ):
-            return EvaluationResult(
-                codename=stats.codename,
-                run_stats=stats.run_stats,
-                score=0.0,
-                verdict=stats.verdict,
-                reason=stats.reason,
-                output_file=stats.output_file,
-                checker_ran=False,
-            )
-
-        input_file = os.path.join(
-            self.context.path.testcases, self.context.construct_input_filename(codename)
-        )
-        answer_file = os.path.join(
-            self.context.path.testcases,
-            self.context.construct_output_filename(codename),
-        )
-
-        self.sandbox.checker.clean()
-
-        if self.use_default_checker:
-            return self._run_default_checker(stats, codename, answer_file)
-
-        user_output_file, user_code_file = self._prepare_user_files(stats)
-        compiler_name = self._get_compiler_name(stats.submission_file)
-        td_index = self._testcase_index.get(codename, 0)
-
-        tempdir = self.sandbox.checker.subdir("tmp")
-        tempdir.create()
-
-        sol_cfg = self.context.config.solution
-        output_limit_kib = (
-            0
-            if sol_cfg.output_limit_mib == resource.RLIM_INFINITY
-            else sol_cfg.output_limit_mib * 1024
-        )
-        time_us = int(round(stats.run_stats.cpu_time_sec * 1_000_000))
-        real_us = int(round(stats.run_stats.wall_clock_time_sec * 1_000_000))
-        rss_kib = max(0, stats.run_stats.max_memory_kib)
-
-        meta = {
-            "input_file": input_file,
-            "answer_file": answer_file,
-            "user_output_file": user_output_file,
-            "user_code_file": user_code_file,
-            "problem_id": 0,
-            "contest_id": 0,
-            "submission_id": 0,
-            "submitter_id": 0,
-            "submitter_name": "",
-            "submitter_nickname": "",
-            "submission_time": 0,
-            "compiler": compiler_name,
-            "testdata_index": td_index,
-            "current_stage": 0,
-            "original_verdict": self._outcome_to_tioj_abr(stats.verdict, is_old=False),
-            "current_time_us": time_us,
-            "message_type": "",
-            "message": "",
-            "tempdir": tempdir.path,
-            "limits": {
-                "time_us": int(round(sol_cfg.time_limit_sec * 1_000_000)),
-                "vss_kib": 0,
-                "rss_kib": sol_cfg.memory_limit_mib * 1024,
-                "output_kib": output_limit_kib,
-            },
-            "stats": {
-                "exit_code": stats.run_stats.exit_code,
-                "real_us": real_us,
-                "user_us": time_us,
-                "sys_us": 0,
-                "max_rss_kib": rss_kib,
-                "max_vss_kib": 0,
-            },
-        }
-
-        meta_file = self.sandbox.checker.file(f"{codename}.meta.json")
-        with open(meta_file, "w") as f:
-            json.dump(meta, f)
-
-        assert self.compiled_checker_path is not None
-        checker_exec_command = get_run_single_command(
-            context=self.context,
-            directory=os.path.dirname(self.compiled_checker_path),
-            executable_filename_base="checker",
-            executable_stack_size_mib=self.limits.trusted_step_memory_limit_mib,
-        )
-        assert checker_exec_command is not None
-
-        checker_out_file = self.sandbox.checker.file(f"{codename}.check.out")
-        checker_err_file = self.sandbox.checker.file(f"{codename}.check.err")
-
-        env = os.environ.copy()
-        env["TMPDIR"] = tempdir.path
-
-        checker_process = Process(
-            checker_exec_command + [meta_file],
-            preexec_fn=lambda: os.chdir(self.sandbox.checker.path),
-            stdin=None,
-            stdout_redirect=checker_out_file,
-            stderr_redirect=checker_err_file,
-            env=env,
-            time_limit_sec=self.limits.trusted_step_time_limit_sec,
-            memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
-            output_limit_mib=self.limits.trusted_step_output_limit_mib,
-        )
-        wait_procs([checker_process])
-
-        shutil.copy(
-            checker_out_file, self.context.log_file(os.path.basename(checker_out_file))
-        )
-        shutil.copy(
-            checker_err_file, self.context.log_file(os.path.basename(checker_err_file))
-        )
-
-        run_stats = copy.copy(stats.run_stats)
-        reason = ""
-
-        if checker_process.is_timedout:
-            score, verdict = 0.0, EvaluationOutcome.CHECKER_TIMEDOUT
-        elif checker_process.is_signaled_exit or checker_process.exit_code != 0:
-            score, verdict = 0.0, EvaluationOutcome.CHECKER_CRASHED
-        else:
-            with open(checker_out_file, "r", errors="replace") as f:
-                score, verdict, reason = self._parse_new_output(f.read(), run_stats)
-
-        return EvaluationResult(
-            codename=stats.codename,
-            run_stats=run_stats,
-            score=score,
-            verdict=verdict,
-            reason=reason or stats.reason,
-            output_file=stats.output_file,
-            checker_ran=True,
-        )

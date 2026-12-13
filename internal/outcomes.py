@@ -296,9 +296,17 @@ def eval_outcome_to_grade_outcome(eval_res: EvaluationResult) -> ExecutionOutcom
         EvaluationOutcome.WRONG,
         EvaluationOutcome.NO_FILE,
         EvaluationOutcome.NO_OUTPUT,
+        EvaluationOutcome.TIMEOUT,
+        EvaluationOutcome.TIMEOUT_WALL,
+        EvaluationOutcome.OUTPUT_LIMIT,
+        EvaluationOutcome.RUNERROR_OUTPUT,
+        EvaluationOutcome.RUNERROR_SIGNAL,
+        EvaluationOutcome.RUNERROR_EXITCODE,
+        EvaluationOutcome.RUNERROR_MEMORY,
     ]
     group_judge_error = [
         EvaluationOutcome.MANAGER_CRASHED,
+        EvaluationOutcome.MANAGER_FAILED,
         EvaluationOutcome.MANAGER_TIMEOUT,
         EvaluationOutcome.CHECKER_CRASHED,
         EvaluationOutcome.CHECKER_FAILED,
@@ -344,7 +352,11 @@ class TestsetResult:
                 (self.max_cpu_time_sec, self.is_timer_triggered),
                 (stat.cpu_time_sec, stat.timer_triggered),
             )
-            if other.score < self.score:
+            if other.score < self.score or (
+                other.score == self.score
+                and self.verdict is EvaluationOutcome.ACCEPTED
+                and other.verdict is not EvaluationOutcome.ACCEPTED
+            ):
                 self.worst_testcase = other.codename
                 self.score = other.score
                 self.verdict = other.verdict
@@ -361,7 +373,11 @@ class TestsetResult:
                 (self.max_cpu_time_sec, self.is_timer_triggered),
                 (other.max_cpu_time_sec, other.is_timer_triggered),
             )
-            if other.score < self.score:
+            if other.score < self.score or (
+                other.score == self.score
+                and self.verdict is EvaluationOutcome.ACCEPTED
+                and other.verdict is not EvaluationOutcome.ACCEPTED
+            ):
                 self.worst_testcase = other.worst_testcase
                 self.score = other.score
                 self.verdict = other.verdict
