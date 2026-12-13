@@ -12,6 +12,11 @@ class CheckerType(Enum):
     CUSTOM = "custom"
 
 
+class TIOJSpecjudgeType(Enum):
+    NEW = "new"
+    OLD = "old"
+
+
 @dataclass
 class CheckerBase:
     type: CheckerType
@@ -19,6 +24,7 @@ class CheckerBase:
     arguments: list[str]
     check_forced_output: bool
     check_generated_output: bool
+    specjudge_type: TIOJSpecjudgeType | None = None
     judge_abnormally_terminated: bool = False
 
 
@@ -51,6 +57,7 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
     arguments = parser.pop_default("arguments", str, "")
     check_forced_output = parser.pop_default("check_forced_output", bool, True)
     check_generated_output = parser.pop_default("check_generated_output", bool, True)
+    specjudge_type = parser.pop_optional("specjudge_type", TIOJSpecjudgeType)
     judge_abnormally_terminated = parser.pop_default(
         "judge_abnormally_terminated", bool, False
     )
@@ -73,6 +80,7 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
                 arguments=unwrap(arguments).split(),
                 check_forced_output=unwrap(check_forced_output),
                 check_generated_output=unwrap(check_generated_output),
+                specjudge_type=unwrap(specjudge_type),
                 judge_abnormally_terminated=unwrap(judge_abnormally_terminated),
             )
 
@@ -89,6 +97,7 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
                 arguments=unwrap(arguments).split(),
                 check_forced_output=unwrap(check_forced_output),
                 check_generated_output=unwrap(check_generated_output),
+                specjudge_type=unwrap(specjudge_type),
                 judge_abnormally_terminated=unwrap(judge_abnormally_terminated),
             )
         case _:

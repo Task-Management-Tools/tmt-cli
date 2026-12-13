@@ -6,10 +6,9 @@ import os
 import resource
 import shutil
 import subprocess
-from abc import abstractmethod
 from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO, ClassVar, TypeGuard
+from typing import BinaryIO, TypeGuard
 
 from internal.compilation import (
     get_run_single_command,
@@ -18,6 +17,7 @@ from internal.compilation import (
     make_compile_target,
     recognize_language,
 )
+from internal.context.config.checker import TIOJSpecjudgeType
 from internal.outcomes import (
     CompilationOutcome,
     CompilationResult,
@@ -317,18 +317,26 @@ def _tioj_default_compare(
     )
 
 
-class _TIOJCheckerStepBase(CheckerStep):
-    """Shared base for TIOJ old-style and new-style checker steps."""
-
-    _extra_compile_flags: ClassVar[tuple[str, ...]] = ()
+class TIOJCheckerStep(CheckerStep):
+    """
+    CheckerStep implementing TIOJ default scoring and custom special judges
+    (new-style JSON metadata by default, or old-style argv/stdin when
+    `checker.specjudge_type` is `old`).
+    """
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.limits = self.context.config
         self.compiled_checker_path: str | None = None
+        checker_cfg = self.context.config.checker
+        self.specjudge_type: TIOJSpecjudgeType = (
+            checker_cfg.specjudge_type
+            if checker_cfg is not None and checker_cfg.specjudge_type is not None
+            else TIOJSpecjudgeType.NEW
+        )
         self.judge_abnormally_terminated: bool = (
-            self.context.config.checker.judge_abnormally_terminated
-            if self.context.config.checker is not None
+            checker_cfg.judge_abnormally_terminated
+            if checker_cfg is not None
             else False
         )
         self._testcase_index: dict[str, int] = {
@@ -344,13 +352,18 @@ class _TIOJCheckerStepBase(CheckerStep):
         assert self.context.config.checker is not None
         assert self.context.config.checker.filename is not None
 
+        extra_flags = (
+            ["-DTIOJ_NEW_SPECJUDGE"]
+            if self.specjudge_type is TIOJSpecjudgeType.NEW
+            else None
+        )
         compile_result = make_compile_target(
             context=self.context,
             directory=self.context.path.checker,
             sources=[self.context.config.checker.filename],
             target="checker",
             executable_stack_size_mib=self.limits.trusted_step_memory_limit_mib,
-            extra_compile_flags=list(self._extra_compile_flags) or None,
+            extra_compile_flags=extra_flags,
         )
 
         if compile_result.verdict is CompilationOutcome.SUCCESS:
@@ -454,7 +467,6 @@ class _TIOJCheckerStepBase(CheckerStep):
             checker_ran=True,
         )
 
-    @abstractmethod
     def _prepare_invocation(
         self,
         stats: EvaluationStats,
@@ -466,13 +478,34 @@ class _TIOJCheckerStepBase(CheckerStep):
         compiler_name: str,
         td_index: int,
     ) -> _CheckerInvocation:
-        pass
+        if self.specjudge_type is TIOJSpecjudgeType.OLD:
+            return self._prepare_old_invocation(
+                stats=stats,
+                codename=codename,
+                input_file=input_file,
+                answer_file=answer_file,
+                user_output_file=user_output_file,
+                user_code_file=user_code_file,
+                compiler_name=compiler_name,
+                td_index=td_index,
+            )
+        return self._prepare_new_invocation(
+            stats=stats,
+            codename=codename,
+            input_file=input_file,
+            answer_file=answer_file,
+            user_output_file=user_output_file,
+            user_code_file=user_code_file,
+            compiler_name=compiler_name,
+            td_index=td_index,
+        )
 
-    @abstractmethod
     def _parse_checker_output(
         self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
     ) -> tuple[float, EvaluationOutcome, str]:
-        pass
+        if self.specjudge_type is TIOJSpecjudgeType.OLD:
+            return self._parse_old_output(stdout_text, stderr_text, run_stats)
+        return self._parse_new_output(stdout_text, stderr_text, run_stats)
 
     @requires_sandbox
     def run_checker(
@@ -588,16 +621,9 @@ class _TIOJCheckerStepBase(CheckerStep):
             checker_ran=True,
         )
 
+    # --- Old-style special judge (`specjudge_type: old`) ---
 
-class TIOJOldCheckerStep(_TIOJCheckerStepBase):
-    """
-    CheckerStep implementing TIOJ old-style special judge behavior (`old-tioj`).
-
-    Invocation:
-        checker <user_output> <input> <answer> <compiler> <user_code> <stage> < meta_old
-    """
-
-    def _prepare_invocation(
+    def _prepare_old_invocation(
         self,
         stats: EvaluationStats,
         codename: str,
@@ -628,7 +654,7 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
             stdin_redirect=meta_file,
         )
 
-    def _parse_checker_output(
+    def _parse_old_output(
         self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
     ) -> tuple[float, EvaluationOutcome, str]:
         tokens = stdout_text.split()
@@ -696,16 +722,7 @@ class TIOJOldCheckerStep(_TIOJCheckerStepBase):
 
         return score, verdict, stderr_text
 
-
-class TIOJNewCheckerStep(_TIOJCheckerStepBase):
-    """
-    CheckerStep implementing TIOJ new-style special judge behavior (`new-tioj`).
-
-    Invocation:
-        checker <meta_json_file>
-    """
-
-    _extra_compile_flags: ClassVar[tuple[str, ...]] = ("-DTIOJ_NEW_SPECJUDGE",)
+    # --- New-style special judge (`specjudge_type: new`, default) ---
 
     def _build_meta_dict(
         self,
@@ -767,7 +784,7 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
             },
         }
 
-    def _prepare_invocation(
+    def _prepare_new_invocation(
         self,
         stats: EvaluationStats,
         codename: str,
@@ -800,7 +817,7 @@ class TIOJNewCheckerStep(_TIOJCheckerStepBase):
         env["TMPDIR"] = tempdir.path
         return _CheckerInvocation(args=[meta_file], env=env)
 
-    def _parse_checker_output(
+    def _parse_new_output(
         self, stdout_text: str, stderr_text: str, run_stats: ProcessStats
     ) -> tuple[float, EvaluationOutcome, str]:
         try:

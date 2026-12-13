@@ -29,7 +29,6 @@ SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
 def _create_tioj_problem(
     root: pathlib.Path,
     *,
-    judge_convention: str,
     checker_cfg: dict | str | None = None,
     checker_files: dict[str, str] | None = None,
     solution_files: dict[str, str] | None = None,
@@ -45,7 +44,7 @@ def _create_tioj_problem(
         "tmt_version": "latest",
         "input_extension": ".in",
         "output_extension": ".out",
-        "judge_convention": judge_convention,
+        "judge_convention": "tioj",
         "problem_type": "batch",
         "validator": {"type": "default"},
         "solution": {
@@ -270,13 +269,12 @@ def test_tioj_default_invalid_args():
     assert "Invalid float-diff threshold" in reason
 
 
-# --- End-to-end old-tioj tests ---
+# --- End-to-end TIOJ default & old specjudge tests ---
 
 
-def test_old_tioj_default_checker(tmp_path):
+def test_tioj_default_checker(tmp_path):
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="old-tioj",
         checker_cfg={"type": "default", "arguments": "white-diff"},
     )
     assert _gen(prob_dir)
@@ -292,7 +290,7 @@ def test_old_tioj_default_checker(tmp_path):
     assert wa_res.testcase_results["1-full-1"].score == 0.0
 
 
-def test_old_tioj_custom_checker(tmp_path):
+def test_tioj_old_specjudge(tmp_path):
     checker_py = textwrap.dedent("""\
         import sys
 
@@ -323,8 +321,11 @@ def test_old_tioj_custom_checker(tmp_path):
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="old-tioj",
-        checker_cfg="checker.py",
+        checker_cfg={
+            "type": "custom",
+            "filename": "checker.py",
+            "specjudge_type": "old",
+        },
         checker_files={"checker.py": checker_py},
         solution_files={
             "partial.py": 'print("PARTIAL")\n',
@@ -358,7 +359,7 @@ def test_old_tioj_custom_checker(tmp_path):
     )
 
 
-def test_old_tioj_judge_abnormally_terminated(tmp_path):
+def test_tioj_old_specjudge_judge_abnormally_terminated(tmp_path):
     checker_py = textwrap.dedent("""\
         import sys
 
@@ -367,17 +368,17 @@ def test_old_tioj_judge_abnormally_terminated(tmp_path):
             print("0")
             print("SPECJUDGE_OVERRIDE_VERDICT WA")
             print("SPECJUDGE_OVERRIDE_SCORE 15")
-            print("old-tioj caught RE", file=sys.stderr)
+            print("old specjudge caught RE", file=sys.stderr)
         else:
             print("0")
     """)
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="old-tioj",
         checker_cfg={
             "type": "custom",
             "filename": "checker.py",
+            "specjudge_type": "old",
             "judge_abnormally_terminated": True,
         },
         checker_files={"checker.py": checker_py},
@@ -391,13 +392,13 @@ def test_old_tioj_judge_abnormally_terminated(tmp_path):
     assert tc.checker_ran is True
     assert tc.verdict is EvaluationOutcome.WRONG
     assert tc.score == 0.15
-    assert tc.reason == "old-tioj caught RE"
+    assert tc.reason == "old specjudge caught RE"
 
 
-# --- End-to-end new-tioj tests ---
+# --- End-to-end TIOJ new specjudge (default) tests ---
 
 
-def test_new_tioj_cpp_checker_macro(tmp_path):
+def test_tioj_new_specjudge_cpp_macro(tmp_path):
     checker_cpp = textwrap.dedent("""\
         #ifndef TIOJ_NEW_SPECJUDGE
         #error "TIOJ_NEW_SPECJUDGE macro must be defined"
@@ -412,7 +413,6 @@ def test_new_tioj_cpp_checker_macro(tmp_path):
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="new-tioj",
         checker_cfg="checker.cpp",
         checker_files={"checker.cpp": checker_cpp},
     )
@@ -423,7 +423,7 @@ def test_new_tioj_cpp_checker_macro(tmp_path):
     assert res.testcase_results["1-full-1"].score == 1.0
 
 
-def test_new_tioj_custom_checker_and_verify(tmp_path):
+def test_tioj_new_specjudge_and_verify(tmp_path):
     checker_py = textwrap.dedent("""\
         import json, sys
 
@@ -459,7 +459,6 @@ def test_new_tioj_custom_checker_and_verify(tmp_path):
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="new-tioj",
         checker_cfg="checker.py",
         checker_files={"checker.py": checker_py},
         solution_files={
@@ -498,7 +497,7 @@ def test_new_tioj_custom_checker_and_verify(tmp_path):
     assert not any(issue.type == TMTVerifyIssueType.ERROR for issue in issues)
 
 
-def test_new_tioj_judge_abnormally_terminated(tmp_path):
+def test_tioj_new_specjudge_judge_abnormally_terminated(tmp_path):
     checker_py = textwrap.dedent("""\
         import json, sys
 
@@ -517,7 +516,6 @@ def test_new_tioj_judge_abnormally_terminated(tmp_path):
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="new-tioj",
         checker_cfg={
             "type": "custom",
             "filename": "checker.py",
@@ -537,7 +535,7 @@ def test_new_tioj_judge_abnormally_terminated(tmp_path):
     assert tc.reason == "converted RE to WA"
 
 
-def test_new_tioj_skips_checker_on_abnormal_exit_by_default(tmp_path):
+def test_tioj_skips_checker_on_abnormal_exit_by_default(tmp_path):
     checker_py = textwrap.dedent("""\
         import json
         print(json.dumps({"verdict": "AC"}))
@@ -545,7 +543,6 @@ def test_new_tioj_skips_checker_on_abnormal_exit_by_default(tmp_path):
 
     prob_dir = _create_tioj_problem(
         tmp_path / "prob",
-        judge_convention="new-tioj",
         checker_cfg="checker.py",
         checker_files={"checker.py": checker_py},
         solution_files={"re.py": "import sys\nsys.exit(1)\n"},
@@ -592,36 +589,43 @@ def test_tioj_checker_config_validation():
                 {
                     "type": "custom",
                     "filename": "checker.cpp",
+                    "specjudge_type": "old",
                     "judge_abnormally_terminated": True,
                 },
             )
         )
         assert isinstance(parsed, TMTConfigErrorsList)
+        assert any("specjudge_type" in e.what for e in parsed)
         assert any("judge_abnormally_terminated" in e.what for e in parsed)
 
-    for convention in ("old-tioj", "new-tioj"):
-        # judge_abnormally_terminated rejected for default checker
-        parsed = parse_problem_yaml(
-            _base_config(
-                convention, {"type": "default", "judge_abnormally_terminated": True}
-            )
+    # specjudge_type and judge_abnormally_terminated rejected for default checker
+    parsed = parse_problem_yaml(
+        _base_config(
+            "tioj",
+            {
+                "type": "default",
+                "specjudge_type": "old",
+                "judge_abnormally_terminated": True,
+            },
         )
-        assert isinstance(parsed, TMTConfigErrorsList)
-        assert any("judge_abnormally_terminated" in e.what for e in parsed)
+    )
+    assert isinstance(parsed, TMTConfigErrorsList)
+    assert any("specjudge_type" in e.what for e in parsed)
+    assert any("judge_abnormally_terminated" in e.what for e in parsed)
 
-        # arguments rejected for custom checker
-        parsed = parse_problem_yaml(
-            _base_config(
-                convention,
-                {
-                    "type": "custom",
-                    "filename": "checker.cpp",
-                    "arguments": "strict",
-                },
-            )
+    # arguments rejected for custom checker under tioj
+    parsed = parse_problem_yaml(
+        _base_config(
+            "tioj",
+            {
+                "type": "custom",
+                "filename": "checker.cpp",
+                "arguments": "strict",
+            },
         )
-        assert isinstance(parsed, TMTConfigErrorsList)
-        assert any("checker.arguments" in e.what for e in parsed)
+    )
+    assert isinstance(parsed, TMTConfigErrorsList)
+    assert any("checker.arguments" in e.what for e in parsed)
 
 
 def test_outcomes_and_formatter_for_tioj(capsys):

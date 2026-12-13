@@ -42,12 +42,7 @@ class JudgeSettings:
 class JudgeConvention(Enum):
     ICPC = JudgeSettings(name="icpc", display_score=False, display_testsets=True)
     CMS = JudgeSettings(name="cms", display_score=True, display_testsets=False)
-    TIOJ_OLD = JudgeSettings(
-        name="old-tioj", display_score=True, display_testsets=False
-    )
-    TIOJ_NEW = JudgeSettings(
-        name="new-tioj", display_score=True, display_testsets=False
-    )
+    TIOJ = JudgeSettings(name="tioj", display_score=True, display_testsets=False)
 
     @classmethod
     def _missing_(cls, value):
@@ -173,10 +168,7 @@ class _ConfigDictParser(DictParser):
         if isinstance(checker, Checker) and isinstance(
             judge_convention, JudgeConvention
         ):
-            is_tioj = judge_convention in (
-                JudgeConvention.TIOJ_OLD,
-                JudgeConvention.TIOJ_NEW,
-            )
+            is_tioj = judge_convention is JudgeConvention.TIOJ
             has_err = False
             if judge_convention is JudgeConvention.CMS and checker.arguments:
                 self.add_err(
@@ -189,10 +181,22 @@ class _ConfigDictParser(DictParser):
                 )
                 has_err = True
 
+            if checker.specjudge_type is not None:
+                if not is_tioj:
+                    self.add_err(
+                        f"Config 'checker.specjudge_type' is only supported when 'judge_convention' is 'tioj', not '{judge_convention.value}'."
+                    )
+                    has_err = True
+                elif checker.type is CheckerType.DEFAULT:
+                    self.add_err(
+                        "Config 'checker.specjudge_type' cannot be set when 'checker.type' is 'default'."
+                    )
+                    has_err = True
+
             if checker.judge_abnormally_terminated:
                 if not is_tioj:
                     self.add_err(
-                        f"Config 'checker.judge_abnormally_terminated' is only supported for TIOJ judge conventions, not '{judge_convention.value}'."
+                        f"Config 'checker.judge_abnormally_terminated' is only supported when 'judge_convention' is 'tioj', not '{judge_convention.value}'."
                     )
                     has_err = True
                 elif checker.type is CheckerType.DEFAULT:
