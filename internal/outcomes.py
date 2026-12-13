@@ -138,6 +138,7 @@ class EvaluationStats:
     verdict: EvaluationOutcome
     reason: str = ""
     output_file: str | None = None
+    submission_file: str | None = None
 
 
 @dataclass
@@ -149,6 +150,7 @@ class EvaluationResult:
     override_verdict_display: str | None = None
     reason: str = ""
     output_file: str | None = None
+    checker_ran: bool | None = None
 
     @property
     def feedback(self) -> str:

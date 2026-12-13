@@ -170,14 +170,21 @@ class _ConfigDictParser(DictParser):
         judge_convention: JudgeConvention | TMTConfigError,
         checker: Checker | None | TMTConfigErrorsList,
     ):
-        if (
-            judge_convention is JudgeConvention.CMS
-            and isinstance(checker, Checker)
-            and checker.arguments
+        if isinstance(checker, Checker) and isinstance(
+            judge_convention, JudgeConvention
         ):
-            return self.add_err(
-                f"Config 'checker.arguments' must be empty when 'judge_convention' is '{judge_convention.value}'."
-            )
+            if judge_convention is JudgeConvention.CMS and checker.arguments:
+                return self.add_err(
+                    f"Config 'checker.arguments' must be empty when 'judge_convention' is '{judge_convention.value}'."
+                )
+            if (
+                judge_convention
+                not in (JudgeConvention.TIOJ_OLD, JudgeConvention.TIOJ_NEW)
+                and checker.judge_abnormally_terminated
+            ):
+                return self.add_err(
+                    f"Config 'checker.judge_abnormally_terminated' is only supported for TIOJ judge conventions, not '{judge_convention.value}'."
+                )
         return checker
 
 

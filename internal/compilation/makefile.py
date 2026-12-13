@@ -117,6 +117,7 @@ def make_compile_target(
     sources: list[str],
     target: str,
     executable_stack_size_mib: int,
+    extra_compile_flags: list[str] | None = None,
 ) -> SingleCompilationResult:
     """
     Compile the specific source file into the target executable recognized by a langauge that recognizes in the directory.
@@ -140,6 +141,11 @@ def make_compile_target(
 
     lang = lang_type(context)
     make_info = lang.get_make_target_command(executable_stack_size_mib)
+    extra_env = dict(make_info.extra_env)
+    if extra_compile_flags and "CXXFLAGS" in extra_env:
+        extra_env["CXXFLAGS"] = " ".join(
+            [extra_env["CXXFLAGS"], *extra_compile_flags]
+        ).strip()
 
     command = _get_make() + [
         "--no-print-directory",
@@ -155,7 +161,7 @@ def make_compile_target(
         "stderr": subprocess.PIPE,
         "time_limit_sec": compilation_time_limit_sec,
         "memory_limit_mib": compilation_memory_limit_mib,
-        "env": make_info.extra_env
+        "env": extra_env
         | os.environ
         | {
             "SRCS": " ".join(sources),

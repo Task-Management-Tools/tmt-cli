@@ -19,6 +19,7 @@ class CheckerBase:
     arguments: list[str]
     check_forced_output: bool
     check_generated_output: bool
+    judge_abnormally_terminated: bool = False
 
 
 @dataclass
@@ -50,6 +51,9 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
     arguments = parser.pop_default("arguments", str, "")
     check_forced_output = parser.pop_default("check_forced_output", bool, True)
     check_generated_output = parser.pop_default("check_generated_output", bool, True)
+    judge_abnormally_terminated = parser.pop_default(
+        "judge_abnormally_terminated", bool, False
+    )
     parser.reject_remaining()
 
     match type_:
@@ -69,6 +73,7 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
                 arguments=unwrap(arguments).split(),
                 check_forced_output=unwrap(check_forced_output),
                 check_generated_output=unwrap(check_generated_output),
+                judge_abnormally_terminated=unwrap(judge_abnormally_terminated),
             )
 
         case CheckerType.CUSTOM:
@@ -84,6 +89,7 @@ def parse_checker(data: Any) -> Checker | TMTConfigErrorsList:
                 arguments=unwrap(arguments).split(),
                 check_forced_output=unwrap(check_forced_output),
                 check_generated_output=unwrap(check_generated_output),
+                judge_abnormally_terminated=unwrap(judge_abnormally_terminated),
             )
         case _:
             assert_never()

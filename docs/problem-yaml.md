@@ -9,7 +9,7 @@ short_name:               # string
 description:              # string, optional
 input_extension:          # string, starts with .
 output_extension:         # string, starts with .
-judge_convention:         # string, "icpc|cms"
+judge_convention:         # string, "icpc|cms|old-tioj|new-tioj"
 problem_type:             # string, "batch|interactive|communication|output-only|multi-pass"
 tmt_version:              # string
 compile_time_limit:       # time limit
@@ -37,6 +37,7 @@ checker:
   arguments:              # string, optional
   check_generated_output: # boolean, default true
   check_forced_output:    # boolean, default true
+  judge_abnormally_terminated: # boolean, default false (TIOJ only)
 
 interactor:
   filename:               # string
@@ -97,6 +98,8 @@ The following specification refers to them as "DOMjudge" and "CMS", respectively
   Must be one of:
   - `icpc`: On platforms where ICPC-style problems are supported.
   - `cms`: CMS.
+  - `old-tioj`: TIOJ old-style special judge convention.
+  - `new-tioj`: TIOJ new-style (JSON metadata) special judge convention.
 - `problem_type`:
   The type of the problem.
   Must be one of:
@@ -135,6 +138,7 @@ Currently:
 - `icpc` supports `batch`, `interactive`, and `multi-pass`.
 - `cms` supports `batch`, `communication`, and `output-only`.
   - Please use `communication` for `interactive` and `multi-pass` problems.
+- `old-tioj` and `new-tioj` support `batch`.
 
 ## Validator
 Specifies validation of generated test cases.
@@ -212,6 +216,7 @@ Otherwise, it must be absent.
   The command-line argument list is obtained by splitting by space characters.
   - Note that, when `judge_convention` is `cms`, this field must not be present or empty.
     CMS doesn't support additional arguments for checkers (comparators).
+  - When `judge_convention` is `old-tioj` or `new-tioj` and `type` is `default`, this field selects the TIOJ default scoring mode: `line` (default), `strict`, `white-diff`, or `float-diff [absolute|relative|absolute-relative] [threshold]` (with optional `verbose`).
 - `check_forced_output`:
   Whether to run the checker when the answer file is copied using the `manual` keyword.
 - `check_generated_output`:
@@ -219,6 +224,9 @@ Otherwise, it must be absent.
   When the test case answers are not valid outputs (for example, hidden part of the input),
   set this option to `false` to not run the checker in these test cases.
   In certain scenarios (for example, when the answer provably always exists), it can also be used to allow empty answer files to save storage space.
+- `judge_abnormally_terminated`:
+  Only supported when `judge_convention` is `old-tioj` or `new-tioj`. Defaults to `false`.
+  When `true`, the checker is still invoked even if the solution terminated abnormally (e.g., TLE, MLE, OLE, RE, SIG), allowing the special judge to inspect or override the verdict and score.
 
 This config supports a shorthand:
 ```yaml

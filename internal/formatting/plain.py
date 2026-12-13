@@ -141,12 +141,17 @@ class PlainFormatter(Formatter):
             raise ValueError(f"Unexpected ExecutionOutcome {result}")
 
     def print_checker_status(self, result):
-        # TODO: determine the real checker status, since TIOJ new-style checker runs even if the solution fails
-
         def print_result(checker_color: str, checker_status: str):
             self.print_fixed_width(
                 "[", checker_color, checker_status, self.ANSI_RESET, "]", width=8
             )
+
+        if result.checker_ran is not None:
+            if not result.checker_ran:
+                return print_result(self.ANSI_GREY, "SKIP")
+            if result.verdict in EvaluationOutcomeGroup.JUDGE_ERROR:
+                return print_result(self.ANSI_RED_BG, "FAIL")
+            return print_result(self.ANSI_GREEN, "OK")
 
         if result.verdict in EvaluationOutcomeGroup.ACCEPTED:
             return print_result(self.ANSI_GREEN, "OK")
