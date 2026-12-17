@@ -49,8 +49,6 @@ def get_solution_step_type(
                 f"OutputOnly task is not supported in {str(judge_convention)}"
             )
 
-        case (_, JudgeConvention.TIOJ_OLD) | (_, JudgeConvention.TIOJ_NEW):
-            raise ValueError(str(judge_convention) + " is not supported yet.")
         case _:
             raise ValueError(
                 str(problem_type)
