@@ -1,7 +1,9 @@
+import argparse
 import os
 import pathlib
 from dataclasses import dataclass
 
+from internal.cli import Command
 from internal.formatting import Formatter
 from internal.context import (
     AnswerGenerationType,
@@ -250,3 +252,19 @@ def command_compile(
         compilation_result=result,
         source=source_path.name,
     )
+
+
+class CompileCommand(Command):
+    name = "compile"
+    help = "Compile source codes."
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", nargs="?", help="Specify file to compile")
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        summary = command_compile(
+            formatter=formatter, context=context, source=args.source
+        )
+        return bool(summary)
