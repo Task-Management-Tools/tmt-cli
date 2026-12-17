@@ -9,6 +9,7 @@ from internal.verify import (
     TMTVerifyIssueType,
     VerdictsVerifier,
     ConfigVerifier,
+    HashVerifier,
 )
 
 
@@ -57,6 +58,9 @@ def command_verify(
     issues += command_verify_config(
         print_issues=False, formatter=formatter, context=context
     )
+    issues += command_verify_hash(
+        print_issues=False, formatter=formatter, context=context
+    )
     issues += command_verify_verdicts(
         solution_filename=None, print_issues=False, formatter=formatter, context=context
     )
@@ -71,6 +75,18 @@ def command_verify_config(
     *, print_issues: bool, formatter: Formatter, context: TMTContext
 ) -> list[TMTVerifyIssue]:
     verifier = ConfigVerifier(context)
+    verifier.verify()
+
+    if print_issues:
+        _print_verify_issue(verifier.issues, formatter, context)
+
+    return verifier.issues
+
+
+def command_verify_hash(
+    *, print_issues: bool, formatter: Formatter, context: TMTContext
+) -> list[TMTVerifyIssue]:
+    verifier = HashVerifier(context)
     verifier.verify()
 
     if print_issues:

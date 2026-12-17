@@ -1,8 +1,7 @@
-import pathlib
-import os
-import hashlib
-import json
 import filecmp
+import itertools
+import os
+import pathlib
 import shutil
 
 from internal.context import (
@@ -30,6 +29,12 @@ from internal.steps.utils import CompilationJob, CompilationSlot
 from internal.steps.validation import ValidationStep
 from internal.steps.solution import SolutionStep, get_solution_step_type
 from internal.steps.checker import CheckerStep, get_checker_step_type
+from internal.testcase_hash import (
+    compute_sha256,
+    dump_testcase_hashes,
+    find_duplicate_input_hashes,
+    load_testcase_hashes,
+)
 
 
 def gen_single(
@@ -291,45 +296,29 @@ def command_gen(
 
                 # TODO: this should print more meaningful contents, right now it is only the testcases
                 testcase_summary_file.write(f"{codename}\n")
-                for testcase_file_exts in [
-                    context.config.input_extension,
-                    context.config.output_extension,
-                ] + list(testset.extra_file):
-                    base_filename = context.construct_test_filename(
-                        codename, testcase_file_exts
-                    )
+                for base_filename in context.construct_testcase_filenames(
+                    codename, testset.extra_file
+                ):
                     file = os.path.join(context.path.testcases, base_filename)
                     with open(file, "rb") as f:
-                        summary.testcase_hashes[base_filename] = hashlib.sha256(
-                            f.read()
-                        ).hexdigest()
+                        summary.testcase_hashes[base_filename] = compute_sha256(f)
 
         if verify_hash:
             formatter.println()
-            with open(context.path.testcases_hashes, "r") as f:
-                official_testcase_hashes: dict[str, str] = json.load(f)
+            with open(context.path.testcases_hashes, "r", encoding="utf-8") as f:
+                official_testcase_hashes = load_testcase_hashes(f)
             formatter.print_hash_diff(official_testcase_hashes, summary.testcase_hashes)
             summary.hash_mismatch = official_testcase_hashes != summary.testcase_hashes
         else:
             # Dump hashes first
-            with open(context.path.testcases_hashes, "w") as f:
-                json.dump(summary.testcase_hashes, f, sort_keys=True, indent=4)
-                f.write("\n")
+            with open(context.path.testcases_hashes, "w", encoding="utf-8") as f:
+                dump_testcase_hashes(summary.testcase_hashes, f)
 
             # Duplicated test detection
-            input_hashes: dict[str, list[str]] = {}
-            for file, hash in summary.testcase_hashes.items():
-                if file.endswith(context.config.input_extension):
-                    if hash not in input_hashes:
-                        input_hashes[hash] = []
-                    input_hashes[hash].append(file)
-
-            dupe_hashes = {
-                hash: filelist
-                for hash, filelist in input_hashes.items()
-                if len(filelist) > 1
-            }
-            if not len(dupe_hashes):
+            dupe_hashes = find_duplicate_input_hashes(
+                summary.testcase_hashes, context.config.input_extension
+            )
+            if not dupe_hashes:
                 return summary
 
             # Warn for same input hashes
@@ -337,28 +326,27 @@ def command_gen(
                 formatter.ANSI_YELLOW,
                 "Warning: same hash value for input files detected:",
             )
-            for hash, filelist in dupe_hashes.items():
-                formatter.println(f"    {hash}: {', '.join(filelist)}")
+            for digest, filelist in dupe_hashes.items():
+                formatter.println(f"    {digest}: {', '.join(filelist)}")
             formatter.println(
                 "Please make sure the possibly duplicated test is intended.",
                 formatter.ANSI_RESET,
             )
 
-            # Addtional check for actual file content
-            for hash, filelist in dupe_hashes.items():
-                for i in range(len(filelist) - 1):
-                    if filecmp.cmp(
-                        os.path.join(context.path.testcases, filelist[i]),
-                        os.path.join(context.path.testcases, filelist[i + 1]),
+            # Additional check for actual file content
+            for filelist in dupe_hashes.values():
+                for file_a, file_b in itertools.pairwise(filelist):
+                    if not filecmp.cmp(
+                        os.path.join(context.path.testcases, file_a),
+                        os.path.join(context.path.testcases, file_b),
                         shallow=False,
                     ):
-                        continue
-                    # SHA-256 collision?
-                    formatter.println(
-                        formatter.ANSI_RED_BG,
-                        f"You found a SHA-256 hash collision: {filelist[i]} and {filelist[i + 1]}. "
-                        "You should check whether your disk and RAM are still working properly.",
-                        formatter.ANSI_RESET,
-                    )
+                        # SHA-256 collision?
+                        formatter.println(
+                            formatter.ANSI_RED_BG,
+                            f"You found a SHA-256 hash collision: {file_a} and {file_b}. "
+                            "You should check whether your disk and RAM are still working properly.",
+                            formatter.ANSI_RESET,
+                        )
 
     return summary

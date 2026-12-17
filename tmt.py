@@ -16,6 +16,7 @@ from internal.commands.make_public import command_make_public
 from internal.commands.verify import (
     command_verify,
     command_verify_config,
+    command_verify_hash,
     command_verify_verdicts,
 )
 from internal.exporters import exporters
@@ -143,6 +144,12 @@ def main():
     )
     # tmt verify config
     verify_subparser.add_parser("config", help="Verify configs.", parents=[shared])
+    # tmt verify hash
+    verify_subparser.add_parser(
+        "hash",
+        help="Verify existing testcase files against hash.json.",
+        parents=[shared],
+    )
 
     args = parser.parse_args()
 
@@ -249,6 +256,10 @@ def main():
             )
         elif args.issue_class == "config":
             ret = command_verify_config(
+                print_issues=True, formatter=formatter, context=context
+            )
+        elif args.issue_class == "hash":
+            ret = command_verify_hash(
                 print_issues=True, formatter=formatter, context=context
             )
         elif args.issue_class == "verdicts":

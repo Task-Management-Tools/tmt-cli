@@ -75,6 +75,7 @@ problem-root/
 - `tmt verify` checks for potential issues.
   - `tmt verify` or `tmt verify all` runs all available verification checks.
   - `tmt verify config` checks for configuration errors, such as missing validators or invalid settings.
+  - `tmt verify hash` checks whether existing testcase files and `testcases/summary` match `testcases/hash.json` and `recipe` without regenerating testcases.
   - `tmt verify verdicts [-s|--solutions <solution-filename>]` verifies that solutions in `solutions/` produce their expected outcomes as specified in [`verdicts.yaml`](#verdictsyaml). **Run `tmt gen` before this command to ensure testcases are up-to-date.**
 
 ## `problem.yaml`

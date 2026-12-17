@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 import os
 import pathlib
 import yaml
@@ -78,6 +79,28 @@ class TMTContext:
 
     def construct_output_filename(self, code_name: str):
         return self.construct_test_filename(code_name, self.config.output_extension)
+
+    def construct_testcase_filenames(
+        self, code_name: str, extra_exts: Iterable[str] = ()
+    ) -> list[str]:
+        exts = [
+            self.config.input_extension,
+            self.config.output_extension,
+        ] + sorted(extra_exts)
+        return list(
+            dict.fromkeys(self.construct_test_filename(code_name, ext) for ext in exts)
+        )
+
+    def get_all_testcase_filenames(self) -> list[str]:
+        filenames: list[str] = []
+        for testset in self.recipe.testsets.values():
+            for test in testset.testcases:
+                code_name = test.name
+                assert code_name is not None
+                filenames.extend(
+                    self.construct_testcase_filenames(code_name, testset.extra_file)
+                )
+        return list(dict.fromkeys(filenames))
 
     # TODO: find a better solution to maintain the current log_directory
     @property
