@@ -9,7 +9,7 @@ short_name:               # string
 description:              # string, optional
 input_extension:          # string, starts with .
 output_extension:         # string, starts with .
-judge_convention:         # string, "icpc|cms"
+judge_convention:         # string, "icpc|cms|tioj"
 problem_type:             # string, "batch|interactive|communication|output-only|multi-pass"
 tmt_version:              # string
 compile_time_limit:       # time limit
@@ -37,6 +37,8 @@ checker:
   arguments:              # string, optional
   check_generated_output: # boolean, default true
   check_forced_output:    # boolean, default true
+  specjudge_type:         # string, "new|old", default "new" (TIOJ custom checker only)
+  judge_abnormally_terminated: # boolean, default false (TIOJ custom checker only)
 
 interactor:
   filename:               # string
@@ -69,8 +71,8 @@ Any invalid field name will trigger an error (except for `extra`; see [Root](#ro
 
 ## Root
 
-Currently, TMT supports [DOMjudge](https://github.com/DOMjudge/domjudge) and [Contest Management System](https://github.com/cms-dev/cms).
-The following specification refers to them as "DOMjudge" and "CMS", respectively.
+Currently, TMT supports [DOMjudge](https://github.com/DOMjudge/domjudge), [Contest Management System](https://github.com/cms-dev/cms), and [TIOJ](https://github.com/TIOJ-INFOR-Online-Judge/tioj).
+The following specification refers to them as "DOMjudge", "CMS", and "TIOJ", respectively.
 
 - `title`: Title of the problem.
 - `short_name`:
@@ -97,6 +99,7 @@ The following specification refers to them as "DOMjudge" and "CMS", respectively
   Must be one of:
   - `icpc`: On platforms where ICPC-style problems are supported.
   - `cms`: CMS.
+  - `tioj`: TIOJ.
 - `problem_type`:
   The type of the problem.
   Must be one of:
@@ -135,6 +138,7 @@ Currently:
 - `icpc` supports `batch`, `interactive`, and `multi-pass`.
 - `cms` supports `batch`, `communication`, and `output-only`.
   - Please use `communication` for `interactive` and `multi-pass` problems.
+- `tioj` supports `batch`.
 
 ## Validator
 Specifies validation of generated test cases.
@@ -196,7 +200,7 @@ answer_generation:
 ```
 
 ## Checker
-Specifies the checker (output validator in ICPC, or comparator in CMS).
+Specifies the checker (output validator in ICPC, comparator in CMS, or special judge in TIOJ).
 This config can only be present when the task type is `batch` or `output-only`.
 Otherwise, it must be absent.
 
@@ -212,6 +216,9 @@ Otherwise, it must be absent.
   The command-line argument list is obtained by splitting by space characters.
   - Note that, when `judge_convention` is `cms`, this field must not be present or empty.
     CMS doesn't support additional arguments for checkers (comparators).
+  - When `judge_convention` is `tioj`:
+    - For `type: default`, this field selects the TIOJ default scoring mode: `line` (default), `strict`, `white-diff`, or `float-diff [absolute|relative|absolute-relative] [threshold]` (`verbose` is accepted as a no-op for TIOJ compatibility).
+    - For `type: custom`, this field must not be present or empty.
 - `check_forced_output`:
   Whether to run the checker when the answer file is copied using the `manual` keyword.
 - `check_generated_output`:
@@ -219,6 +226,14 @@ Otherwise, it must be absent.
   When the test case answers are not valid outputs (for example, hidden part of the input),
   set this option to `false` to not run the checker in these test cases.
   In certain scenarios (for example, when the answer provably always exists), it can also be used to allow empty answer files to save storage space.
+- `specjudge_type`:
+  Only supported for custom checkers (`type: custom`) when `judge_convention` is `tioj`. Defaults to `new`.
+  Must be one of:
+  - `new`: TIOJ new-style special judge (JSON metadata file passed as `argv[1]`, JSON result on stdout; C++ checkers compiled with `-DTIOJ_NEW_SPECJUDGE`).
+  - `old`: TIOJ old-style special judge (`argv[1..6]` + 5-line stdin metadata, `0` / `SPECJUDGE_OVERRIDE_*` on stdout).
+- `judge_abnormally_terminated`:
+  Only supported for custom checkers (`type: custom`) when `judge_convention` is `tioj`. Defaults to `false`.
+  When `true`, the special judge is still invoked even if the solution terminated abnormally (e.g., TLE, MLE, OLE, RE, SIG), allowing it to inspect or override the verdict and score.
 
 This config supports a shorthand:
 ```yaml
