@@ -10,7 +10,7 @@ int lcg()
     static long long current = 1;
     int mul = 100, shift = 20, modulo = 998244353;
     return (current = ((long long)current * mul + shift) % modulo);
-};
+}
 
 volatile double x = -1.0;
 volatile double pi;

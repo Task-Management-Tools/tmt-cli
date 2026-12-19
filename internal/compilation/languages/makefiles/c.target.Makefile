@@ -8,8 +8,11 @@
 # Set shell
 SHELL := $(shell command -v bash)
 
-# This can be overridden by environment variables
-CC ?= gcc
+# Make default to cc for CC, but we actually prefer gcc here
+ifeq ($(origin CC),default)
+	CC = gcc
+endif
+
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CFLAGS := $(CFLAGS)
 

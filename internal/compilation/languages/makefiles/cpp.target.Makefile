@@ -9,7 +9,9 @@
 SHELL := $(shell command -v bash)
 
 # This can be overridden by environment variables
-CXX ?= g++
+ifeq ($(origin CXX),default)
+	CXX = g++
+endif
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CXXFLAGS := $(CXXFLAGS)
 

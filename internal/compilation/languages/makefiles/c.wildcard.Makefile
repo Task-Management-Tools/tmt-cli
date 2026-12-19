@@ -1,19 +1,23 @@
 # Expect external environment variables:
-# - CC: real C compiler name, default to g++
+# - CC: real C compiler name, default to gcc
 # - CFLAGS: C compilation flags
 # - INCLUDE_PATHS: include paths (absolute path preferred)
 
 # Set shell
 SHELL := $(shell command -v bash)
 
-CC ?= g++
+# Make default to cc for CC, but we actually prefer gcc here
+ifeq ($(origin CC),default)
+	CC = gcc
+endif
+
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CFLAGS := $(CFLAGS)
 
 SRCS = $(wildcard *.c)
-EXES = $(CPP_SOURCES:%.c=build/%)
-DEPS = $(CPP_SOURCES:%.c=build/%.d)
-LOGS = $(CPP_SOURCES:%.c=build/%.compile.log)
+EXES = $(SRCS:%.c=build/%)
+DEPS = $(SRCS:%.c=build/%.d)
+LOGS = $(SRCS:%.c=build/%.compile.log)
 
 all: build $(EXES)
 

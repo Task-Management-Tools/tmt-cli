@@ -6,7 +6,9 @@
 # Set shell
 SHELL := $(shell command -v bash)
 
-CXX ?= g++
+ifeq ($(origin CXX),default)
+	CXX = g++
+endif
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CXXFLAGS := $(CXXFLAGS)
 
