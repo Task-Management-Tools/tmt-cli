@@ -1,7 +1,9 @@
+import argparse
 import pathlib
 import os
 import subprocess
 
+from internal.cli import Command
 from internal.formatting import Formatter
 from internal.context import TMTContext, SandboxDirectory
 from internal.outcomes import (
@@ -263,3 +265,23 @@ def command_invoke(
     formatter.print_testset_summary(display_testsets, overall, context)
 
     return summary
+
+
+class InvokeCommand(Command):
+    name = "invoke"
+    help = "Invoke a solution."
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("-r", "--show-reason", action="store_true")
+        parser.add_argument("submission_files", nargs="*")
+
+    def run(
+        self, formatter: Formatter, context: TMTContext, args: argparse.Namespace
+    ) -> bool:
+        summary = command_invoke(
+            formatter=formatter,
+            context=context,
+            show_reason=args.show_reason,
+            submission_files=args.submission_files,
+        )
+        return bool(summary)
