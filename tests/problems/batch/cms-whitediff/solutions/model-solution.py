@@ -1,1 +1,1 @@
-print("a\nb  c\nd\n", end="")
+print("a\nb  c\n\nd\n", end="")

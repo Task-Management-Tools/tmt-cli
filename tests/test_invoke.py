@@ -100,6 +100,7 @@ expected_results_batch_cms_whitediff = {
     ("missing-token.py",):       { "1-full-1": (WRONG,   SCORE == 0) },
     ("model-solution.py",):      { "1-full-1": (CORRECT, SCORE == 1) },
     ("without-last-eol.py",):    { "1-full-1": (CORRECT, SCORE == 1) },
+    ("wrong-after-blank.py",):   { "1-full-1": (WRONG,   SCORE == 0) },
 }
 
 expected_results_batch_cms_grader = {

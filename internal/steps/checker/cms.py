@@ -92,11 +92,12 @@ class CMSCheckerStep(CheckerStep):
 
         line = 1
         while True:
-            line_out = normalize(output.readline())
-            line_ans = normalize(answer.readline())
-
-            if line_out == b"" and line_ans == b"":
+            raw_out = output.readline()
+            raw_ans = answer.readline()
+            if not raw_out and not raw_ans:
                 break
+            line_out = normalize(raw_out)
+            line_ans = normalize(raw_ans)
             if line_out != line_ans:
                 return (
                     0.0,
