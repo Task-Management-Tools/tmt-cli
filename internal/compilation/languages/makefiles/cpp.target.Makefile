@@ -9,7 +9,9 @@
 SHELL := $(shell command -v bash)
 
 # This can be overridden by environment variables
-CXX ?= g++
+ifeq ($(origin CXX),default)
+	CXX = g++
+endif
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CXXFLAGS := $(CXXFLAGS)
 
@@ -37,7 +39,7 @@ emit-log:
 	@if [[ -f $(LOG) ]]; then \
 		 cat $(LOG) >&2; \
 	 else \
-		 echo "warning: No such file: $$f" >&2; \
+		 echo "warning: No such file: $(LOG)" >&2; \
 	 fi
 
 build:

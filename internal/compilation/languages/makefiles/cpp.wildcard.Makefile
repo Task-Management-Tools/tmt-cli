@@ -6,7 +6,9 @@
 # Set shell
 SHELL := $(shell command -v bash)
 
-CXX ?= g++
+ifeq ($(origin CXX),default)
+	CXX = g++
+endif
 INCPATHS := $(foreach dir, $(INCLUDE_PATHS), -I $(dir))
 CXXFLAGS := $(CXXFLAGS)
 
@@ -23,10 +25,10 @@ LOGS = $(CPP_SOURCES:%.cpp=build/%.compile.log) $(CC_SOURCES:%.cc=build/%.compil
 all: build $(EXES)
 
 build/%.d: %.cpp build
-	$(CXX) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CXXFLAGS) -MT $* -MF $@
+	$(CXX) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CXXFLAGS) -MT build/$* -MF $@
 
 build/%.d: %.cc build
-	$(CXX) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CXXFLAGS) -MT $* -MF $@
+	$(CXX) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CXXFLAGS) -MT build/$* -MF $@
 
 include $(DEPS)
 
