@@ -22,7 +22,7 @@ LOGS = $(SRCS:%.c=build/%.compile.log)
 all: build $(EXES)
 
 build/%.d: %.c build
-	$(CC) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CFLAGS) -MT $* -MF $@
+	$(CC) $(INCPATHS) -fdiagnostics-color=never -MM $< $(CFLAGS) -MT build/$* -MF $@
 
 include $(DEPS)
 

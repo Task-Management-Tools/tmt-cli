@@ -39,7 +39,7 @@ emit-log:
 	@if [[ -f $(LOG) ]]; then \
 		 cat $(LOG) >&2; \
 	 else \
-		 echo "warning: No such file: $$f" >&2; \
+		 echo "warning: No such file: $(LOG)" >&2; \
 	 fi
 
 build:
