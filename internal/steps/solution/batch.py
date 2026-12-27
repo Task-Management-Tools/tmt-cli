@@ -180,4 +180,5 @@ class BatchSolutionStep(SolutionStep):
             verdict=verdict,
             reason=reason,
             output_file=sandbox_output_file,
+            submission_file=self.submission_files[0] if self.submission_files else None,
         )

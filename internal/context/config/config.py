@@ -6,7 +6,7 @@ from typing import Any, Literal, TypeAlias, TypeVar, cast
 from internal.utils import assert_never
 
 from .answer import AnswerGeneration, parse_answer_generation
-from .checker import Checker, parse_checker
+from .checker import Checker, CheckerType, parse_checker
 from .interactor import Interactor, parse_interactor
 from .manager import Manager, parse_manager
 from .parser import (
@@ -42,12 +42,7 @@ class JudgeSettings:
 class JudgeConvention(Enum):
     ICPC = JudgeSettings(name="icpc", display_score=False, display_testsets=True)
     CMS = JudgeSettings(name="cms", display_score=True, display_testsets=False)
-    TIOJ_OLD = JudgeSettings(
-        name="old-tioj", display_score=True, display_testsets=False
-    )
-    TIOJ_NEW = JudgeSettings(
-        name="new-tioj", display_score=True, display_testsets=False
-    )
+    TIOJ = JudgeSettings(name="tioj", display_score=True, display_testsets=False)
 
     @classmethod
     def _missing_(cls, value):
@@ -170,14 +165,48 @@ class _ConfigDictParser(DictParser):
         judge_convention: JudgeConvention | TMTConfigError,
         checker: Checker | None | TMTConfigErrorsList,
     ):
-        if (
-            judge_convention is JudgeConvention.CMS
-            and isinstance(checker, Checker)
-            and checker.arguments
+        if isinstance(checker, Checker) and isinstance(
+            judge_convention, JudgeConvention
         ):
-            return self.add_err(
-                f"Config 'checker.arguments' must be empty when 'judge_convention' is '{judge_convention.value}'."
-            )
+            is_tioj = judge_convention is JudgeConvention.TIOJ
+            has_err = False
+            if judge_convention is JudgeConvention.CMS and checker.arguments:
+                self.add_err(
+                    f"Config 'checker.arguments' must be empty when 'judge_convention' is '{judge_convention.value}'."
+                )
+                has_err = True
+            elif is_tioj and checker.type is CheckerType.CUSTOM and checker.arguments:
+                self.add_err(
+                    f"Config 'checker.arguments' must be empty for custom checkers when 'judge_convention' is '{judge_convention.value}'."
+                )
+                has_err = True
+
+            if checker.specjudge_type is not None:
+                if not is_tioj:
+                    self.add_err(
+                        f"Config 'checker.specjudge_type' is only supported when 'judge_convention' is 'tioj', not '{judge_convention.value}'."
+                    )
+                    has_err = True
+                elif checker.type is CheckerType.DEFAULT:
+                    self.add_err(
+                        "Config 'checker.specjudge_type' cannot be set when 'checker.type' is 'default'."
+                    )
+                    has_err = True
+
+            if checker.judge_abnormally_terminated:
+                if not is_tioj:
+                    self.add_err(
+                        f"Config 'checker.judge_abnormally_terminated' is only supported when 'judge_convention' is 'tioj', not '{judge_convention.value}'."
+                    )
+                    has_err = True
+                elif checker.type is CheckerType.DEFAULT:
+                    self.add_err(
+                        "Config 'checker.judge_abnormally_terminated' cannot be true when 'checker.type' is 'default'."
+                    )
+                    has_err = True
+
+            if has_err:
+                return self.errors
         return checker
 
 
