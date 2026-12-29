@@ -340,7 +340,7 @@ class TestsetResult:
             stat = other.run_stats
             self.max_cpu_time_sec, self.is_timer_triggered = max(
                 (self.max_cpu_time_sec, self.is_timer_triggered),
-                (stat.cpu_time_sec, stat.timer_triggered),
+                (stat.cpu_time_sec, stat.is_timer_triggered),
             )
             if other.score < self.score:
                 self.worst_testcase = other.codename

@@ -1,4 +1,5 @@
 import os
+import shutil
 
 from .base import Language, MakeInfo
 
@@ -43,5 +44,5 @@ class LanguagePython3(Language):
         executable_filename_base: str,
         executable_stack_mib: int,
     ):
-        interperter = os.getenv("PYTHON", "python3")
+        interperter = shutil.which(os.getenv("PYTHON", "python3"))
         return [interperter, executable_filename_base + self.executable_extension]

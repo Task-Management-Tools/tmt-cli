@@ -2,222 +2,317 @@ from dataclasses import dataclass
 import time
 import os
 import select
+import signal
 import subprocess
 import resource
-import traceback
 import platform
-from threading import Timer
+
+from pathlib import Path
+import shutil
+import hashlib
+
+script_dir = Path(__file__).parent / "run"
+exe = script_dir / "runner"
+
+# Okay, so this is kind of ugly, and it is a temporary workaround. Ideally this runner
+# should be built once TMT is installed, but we can do that later.
+try:
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        print(
+            "TMT cannot compile its runner. "
+            "Please ensure you have installed a C compiler."
+        )
+        exit(1)
+
+    tries = 3
+    lock_file = script_dir / "runner-lock"
+    hash_file = script_dir / "runner-hash"
+    src = script_dir / "runner.c"
+    exe_tmp = script_dir / "runner-tmp"
+    while tries > 0:
+        # lock
+        try:
+            open(lock_file, "x").close()
+        except FileExistsError:
+            time.sleep(0.1)
+            tries -= 1
+            continue
+
+        with open(src, "rb") as f:
+            src_content = f.read()
+
+        # recompile if hash mismatches
+        try:
+            src_hash = hashlib.sha512(src_content).hexdigest()
+            if (
+                not exe.exists()
+                or not hash_file.exists()
+                or src_hash != hash_file.read_text()
+            ):
+                subprocess.run(
+                    [cc, "-x", "c", "-Os", "-s", "-o", str(exe_tmp), "-"],
+                    # stderr=subprocess.DEVNULL,
+                    check=True,
+                    input=b'#line 1 "runner.c"\n' + src_content,
+                )
+                exe_tmp.rename(exe)
+            hash_file.write_text(src_hash)
+        finally:
+            if exe_tmp.exists():
+                exe_tmp.unlink()
+            lock_file.unlink()
+        break
+    else:
+        print(
+            "TMT cannot compile its runner. "
+            "Either another TMT process is stalling or the installation has a stale lock. "
+            f"If this issue persists, remove {lock_file} and try again."
+        )
+        exit(1)
+
+except KeyboardInterrupt:
+    pass
+
+# class Process:
+#     def __init__(
+#         self,
+#         *args,
+#         time_limit_sec: float,
+#         memory_limit_mib: int,
+#         output_limit_mib: int = resource.RLIM_INFINITY,
+#         stdin: int | str = None,
+#         stdout: int | str = None,
+#         stderr: int | str = None,
+#         cwd: str | None = None,
+#     ):
+#         pass
 
 
-class Process(subprocess.Popen):
+class Process:
     """
     Extending subprocess.Popen.
     """
 
     def __init__(
         self,
-        *args,
+        args: list[str],
+        *,
         time_limit_sec: float,
-        memory_limit_mib: int,
+        memory_limit_mib: int = resource.RLIM_INFINITY,
         output_limit_mib: int = resource.RLIM_INFINITY,
-        stdin_redirect=None,
-        stdout_redirect=None,
-        stderr_redirect=None,
-        **kwargs,
+        stdin: str | int | None = None,
+        stdout: str | int | None = None,
+        stderr: str | int | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        disable_sigpipe: bool = False,
     ):
         """
-        Simple but unsafe process sandbox for running programs and tracking time and memory usage.
+        Simple but unsafe process sandbox for running programs and tracking time and
+        memory usage.
+
+        Parameters stdin, stdout, and stderr does not guarantee the opening order.
+        If needed, use helper functions `set_stdin`, `set_stdout` instead.
         """
 
+        self.args = args
+        self.config_args: list[str] = []
+
+        deadline = int(time_limit_sec * 1000)
+        deadline += 1000 if platform.system() == "Darwin" else 250
+        self.config_args.extend(["t", str(deadline)])
+
+        if memory_limit_mib != resource.RLIM_INFINITY:
+            self.config_args.extend(["m", str(memory_limit_mib)])
+        if output_limit_mib != resource.RLIM_INFINITY:
+            self.config_args.extend(["f", str(output_limit_mib)])
+
+        self.owned_fds: list[int] = []
+        if stdin is not None:
+            self.set_stdin(stdin)
+        if stdout is not None:
+            self.set_stdout(stdout)
+        if stderr is not None:
+            self.set_stderr(stderr)
+
+        if disable_sigpipe:
+            self.config_args.extend("p")
+
+        # TODO timedout?
         self.time_limit_sec: float = time_limit_sec
+        self.cwd = cwd
+        self.env = env
 
-        # MiB to bytes
-        self.memory_limit_bytes: int = (
-            resource.RLIM_INFINITY
-            if memory_limit_mib == resource.RLIM_INFINITY
-            else memory_limit_mib * 1024 * 1024
+        self.collected = False
+
+    def set_stdin(self, stdin: int | str):
+        self.config_args.extend(["i", str(stdin)])
+        if isinstance(stdin, int):
+            self.owned_fds.append(stdin)
+
+    def set_stdout(self, stdout: int | str):
+        self.config_args.extend(["o", str(stdout)])
+        if isinstance(stdout, int):
+            self.owned_fds.append(stdout)
+
+    def set_stderr(self, stderr: int | str):
+        self.config_args.extend(["e", str(stderr)])
+        if isinstance(stderr, int):
+            self.owned_fds.append(stderr)
+
+    def set_stdin_pipe(self):
+        r, w = os.pipe()
+        self.set_stdin(r)
+        return w
+
+    def set_stdout_pipe(self):
+        r, w = os.pipe()
+        self.set_stdout(w)
+        return r
+
+    def set_stderr_pipe(self):
+        r, w = os.pipe()
+        self.set_stderr(w)
+        return r
+
+    def run(self):
+        self.popen = subprocess.Popen(
+            [str(exe)] + self.config_args + ["-"] + self.args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=self.cwd,
+            pass_fds=self.owned_fds,
+            env=self.env,
         )
-        self.output_limit_bytes: int = (
-            resource.RLIM_INFINITY
-            if output_limit_mib == resource.RLIM_INFINITY
-            else output_limit_mib * 1024 * 1024
-        )
+        for fd in self.owned_fds:
+            os.close(fd)
 
-        self.stdin_redirect = stdin_redirect
-        self.stdout_redirect = stdout_redirect
-        self.stderr_redirect = stderr_redirect
+    def terminate(self):
+        if not self.collected:
+            self.popen.send_signal(signal.SIGINT)
 
-        self._preexec_fn = kwargs.get("preexec_fn", None)
-        kwargs["preexec_fn"] = self.prepare
+    def collect(self):
+        retcode = self.popen.wait()
+        self.collected = True
 
-        self.popen_time: float = time.monotonic()
-        self.poll_time: float
-
-        wall_time_limit_sec: float
-        if platform.system() == "Darwin":
-            wall_time_limit_sec = time_limit_sec + 2.0
-        else:
-            wall_time_limit_sec = time_limit_sec + 0.25
-
-        self.timer = Timer(wall_time_limit_sec, self.timer_kill)
-        self.timer_triggered = False
-        self.timer.start()
-
-        self._prefork_rusage = resource.getrusage(resource.RUSAGE_SELF)
-
-        super().__init__(*args, **kwargs)
-
-        self.status: int
-        self.rusage: resource.struct_rusage
-
-    def prepare(self):
-        try:
-            # skip this as it sometimes get wrong on macos
-            # cpu_time = int(math.ceil(self.time_limit_sec)) + 1
-            # resource.setrlimit(resource.RLIMIT_CPU, (cpu_time, cpu_time))
-            # Single file size limit
-            resource.setrlimit(
-                resource.RLIMIT_FSIZE,
-                (self.output_limit_bytes, self.output_limit_bytes),
+        # TODO: this should raise an error; it should be an internal error but not taking the entire TMT down
+        if retcode != 0:
+            raise AssertionError(
+                "Internal error: runner crashed: " + self.popen.stderr.read().decode()
             )
 
-            if platform.system() != "Darwin":
-                resource.setrlimit(
-                    resource.RLIMIT_STACK,
-                    (self.memory_limit_bytes, self.memory_limit_bytes),
-                )
+        (
+            init_rss_kib,
+            final_rss_kib,
+            cpu_clock_us,
+            wall_clock_us,
+            killed,
+            exit_code,
+            exit_sig,
+        ) = tuple(list(map(int, self.popen.stdout.read().decode().split())))
 
-            # Disable core-dump: this will cause runtime error to take significantly more time,
-            # and therefore incorrectly treated as wall clock limit exceed. The core dump feature is not
-            # really used anywhere so it should have no side-effects.
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        cpu_time_sec = cpu_clock_us / 1_000_000
+        wall_clock_time_sec = wall_clock_us / 1_000_000
 
-            if self.stdin_redirect is not None:
-                stdin_redirect = os.open(
-                    self.stdin_redirect, os.O_RDONLY | os.O_CREAT, mode=0o644
-                )
-                os.dup2(stdin_redirect, 0)
-                os.close(stdin_redirect)
-            if self.stdout_redirect is not None:
-                stdout_redirect = os.open(
-                    self.stdout_redirect,
-                    os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-                    mode=0o644,
-                )
-                os.dup2(stdout_redirect, 1)
-                os.close(stdout_redirect)
-            if self.stderr_redirect is not None:
-                stderr_redirect = os.open(
-                    self.stderr_redirect,
-                    os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-                    mode=0o644,
-                )
-                os.dup2(stderr_redirect, 2)
-                os.close(stderr_redirect)
+        return ProcessStats(
+            processes=1,
+            cpu_time_sec=cpu_time_sec,
+            wall_clock_time_sec=wall_clock_time_sec,
+            is_cpu_timed_out=cpu_time_sec > self.time_limit_sec,
+            is_wall_timed_out=wall_clock_time_sec > self.time_limit_sec,
+            is_timer_triggered=bool(killed),
+            max_memory_upper_bound_kib=final_rss_kib,
+            max_memory_kib=final_rss_kib if init_rss_kib < final_rss_kib else -1,
+            exit_code=exit_code,
+            exit_signal=exit_sig,
+        )
 
-            if self._preexec_fn is not None:
-                self._preexec_fn()
+    def run_and_collect_outputs(self) -> tuple[str, str, "ProcessStats"]:
+        # TODO truncation?
+        stdout_fd = self.set_stdout_pipe()
+        stderr_fd = self.set_stderr_pipe()
 
-        except Exception as e:
-            traceback.print_exc()
-            raise e
+        try:
+            self.run()
+            stdout, stderr = wait_for_outputs(stdout_fd, stderr_fd)
+            stat = self.collect()
+        finally:
+            # We can kill here since this process is not collectable afterwards
+            self.terminate()
+        return stdout, stderr, stat
 
-    def timer_kill(self):
-        if self.returncode is None:
-            self.timer_triggered = True
-            self.kill()
+    # def wait4(self) -> int | None:
+    #     if self.returncode is None:
+    #         pid, status, rusage = os.wait4(self.pid, os.WNOHANG)
+    #         poll_time = time.monotonic()
+    #         if pid != 0:
+    #             self.post_wait(poll_time, status, rusage)
+    #     elif not isinstance(self.returncode, int):
+    #         raise ValueError("Process returncode is not int nor None")
+    #     return self.returncode
 
-    def safe_kill(self):
-        # While this has a potential race condition, in practice I don't think the PID will be used
-        # up so fast that the ID cycles back to the same one, and that has to occur during the race
-        # condition window (that is testing returncode is None to actually sending the signal).
-        # There is a Linux 5 solution but the system call is not natively supported by Python.
-        if self.returncode is None:
-            try:
-                self.kill()
-                self.wait4()
-            except ChildProcessError:
-                pass
-        self.timer.cancel()
+    # @property
+    # def cpu_time_sec(self) -> float:
+    #     return self.rusage.ru_utime + self.rusage.ru_stime
 
-    def post_wait(self, poll_time: float, status: int, rusage: resource.struct_rusage):
-        assert self.returncode is None
-        self.status = status
-        self.rusage = rusage
-        self.returncode = os.waitstatus_to_exitcode(status)
-        self.poll_time = poll_time
-        self.timer.cancel()
+    # @property
+    # def wall_clock_time_sec(self) -> float:
+    #     return self.poll_time - self.popen_time
 
-    def wait4(self) -> int | None:
-        if self.returncode is None:
-            pid, status, rusage = os.wait4(self.pid, os.WNOHANG)
-            poll_time = time.monotonic()
-            if pid != 0:
-                self.post_wait(poll_time, status, rusage)
-        elif not isinstance(self.returncode, int):
-            raise ValueError("Process returncode is not int nor None")
-        return self.returncode
+    # # This is RSS (which is what we acutally want)
+    # @property
+    # def max_rss_kib(self) -> int:
+    #     """
+    #     Returns the maximum RSS in KiB.
+    #     Note that if we cannot know the exact RSS used (when the max RSS is smaller than the Python process), it will return -1.
+    #     That is, if this property is -1, then it means the exact RSS is unknown and likely negligible.
+    #     See :prop:`rss_detectable_lb_kib` to get the upper bound of the RSS.
+    #     """
+    #     if self.rusage.ru_maxrss <= self._prefork_rusage.ru_maxrss:
+    #         return -1
+    #     if platform.system() == "Darwin":
+    #         return (self.rusage.ru_maxrss + 1023) // 1024
+    #     return self.rusage.ru_maxrss
 
-    @property
-    def cpu_time_sec(self) -> float:
-        return self.rusage.ru_utime + self.rusage.ru_stime
+    # @property
+    # def rss_detectable_lb_kib(self) -> int:
+    #     """
+    #     Returns the lower bound of the detectable RSS usage in KiB.
+    #     """
+    #     if platform.system() == "Darwin":
+    #         return (self._prefork_rusage.ru_maxrss + 1023) // 1024
+    #     return self._prefork_rusage.ru_maxrss
 
-    @property
-    def wall_clock_time_sec(self) -> float:
-        return self.poll_time - self.popen_time
+    # # We cannot know with this type of execution, so return -1 instead
+    # @property
+    # def max_vss_bytes(self) -> int:
+    #     return -1
 
-    # This is RSS (which is what we acutally want)
-    @property
-    def max_rss_kib(self) -> int:
-        """
-        Returns the maximum RSS in KiB.
-        Note that if we cannot know the exact RSS used (when the max RSS is smaller than the Python process), it will return -1.
-        That is, if this property is -1, then it means the exact RSS is unknown and likely negligible.
-        See :prop:`rss_detectable_lb_kib` to get the upper bound of the RSS.
-        """
-        if self.rusage.ru_maxrss <= self._prefork_rusage.ru_maxrss:
-            return -1
-        if platform.system() == "Darwin":
-            return (self.rusage.ru_maxrss + 1023) // 1024
-        return self.rusage.ru_maxrss
+    # @property
+    # def exit_signal(self):
+    #     return os.WTERMSIG(self.status) if os.WIFSIGNALED(self.status) else 0
 
-    @property
-    def rss_detectable_lb_kib(self) -> int:
-        """
-        Returns the lower bound of the detectable RSS usage in KiB.
-        """
-        if platform.system() == "Darwin":
-            return (self._prefork_rusage.ru_maxrss + 1023) // 1024
-        return self._prefork_rusage.ru_maxrss
+    # @property
+    # def exit_code(self):
+    #     return os.WEXITSTATUS(self.status) if os.WIFEXITED(self.status) else 0
 
-    # We cannot know with this type of execution, so return -1 instead
-    @property
-    def max_vss_bytes(self) -> int:
-        return -1
+    # @property
+    # def is_signaled_exit(self):
+    #     return os.WIFSIGNALED(self.status)
 
-    @property
-    def exit_signal(self):
-        return os.WTERMSIG(self.status) if os.WIFSIGNALED(self.status) else 0
+    # @property
+    # def is_cpu_timedout(self):
+    #     return self.cpu_time_sec > self.time_limit_sec
 
-    @property
-    def exit_code(self):
-        return os.WEXITSTATUS(self.status) if os.WIFEXITED(self.status) else 0
+    # @property
+    # def is_wall_clock_timedout(self):
+    #     return self.wall_clock_time_sec > self.time_limit_sec
 
-    @property
-    def is_signaled_exit(self):
-        return os.WIFSIGNALED(self.status)
-
-    @property
-    def is_cpu_timedout(self):
-        return self.cpu_time_sec > self.time_limit_sec
-
-    @property
-    def is_wall_clock_timedout(self):
-        return self.wall_clock_time_sec > self.time_limit_sec
-
-    @property
-    def is_timedout(self):
-        return self.is_cpu_timedout or self.is_wall_clock_timedout
+    # @property
+    # def is_timedout(self):
+    #     return self.is_cpu_timedout or self.is_wall_clock_timedout
 
 
 @dataclass
@@ -226,7 +321,11 @@ class ProcessStats:
 
     cpu_time_sec: float
     wall_clock_time_sec: float
-    timer_triggered: bool
+
+    is_cpu_timed_out: bool
+    is_wall_timed_out: bool
+    # This is useful to know whether the process may run longer if unkilled
+    is_timer_triggered: bool
 
     # Upper bound exists because Python RSS is preserved across exec
     max_memory_upper_bound_kib: int
@@ -235,31 +334,37 @@ class ProcessStats:
     exit_code: int
     exit_signal: int
 
+    @property
+    def is_timed_out(self):
+        return self.is_cpu_timed_out or self.is_wall_timed_out
+
     @classmethod
     def empty(cls):
         return cls(
             processes=0,
             cpu_time_sec=0.0,
             wall_clock_time_sec=0.0,
-            timer_triggered=False,
+            is_cpu_timed_out=False,
+            is_wall_timed_out=False,
+            is_timer_triggered=False,
             max_memory_upper_bound_kib=0.0,
             max_memory_kib=0.0,
             exit_code=0,
             exit_signal=0,
         )
 
-    @classmethod
-    def collect(cls, process: Process):
-        return cls(
-            processes=1,
-            cpu_time_sec=process.cpu_time_sec,
-            wall_clock_time_sec=process.wall_clock_time_sec,
-            timer_triggered=process.timer_triggered,
-            max_memory_upper_bound_kib=process.rss_detectable_lb_kib,
-            max_memory_kib=process.max_rss_kib,
-            exit_code=process.exit_code,
-            exit_signal=process.exit_signal,
-        )
+    # @classmethod
+    # def collect(cls, process: Process):
+    #     return cls(
+    #         processes=1,
+    #         cpu_time_sec=process.cpu_time_sec,
+    #         wall_clock_time_sec=process.wall_clock_time_sec,
+    #         timer_triggered=process.timer_triggered,
+    #         max_memory_upper_bound_kib=process.rss_detectable_lb_kib,
+    #         max_memory_kib=process.max_rss_kib,
+    #         exit_code=process.exit_code,
+    #         exit_signal=process.exit_signal,
+    #     )
 
     def add(self, other: "ProcessStats"):
         self.processes += other.processes
@@ -267,7 +372,9 @@ class ProcessStats:
         self.wall_clock_time_sec = max(
             self.wall_clock_time_sec, other.wall_clock_time_sec
         )
-        self.timer_triggered = self.timer_triggered or other.timer_triggered
+        self.is_cpu_timed_out = self.is_cpu_timed_out or other.is_cpu_timed_out
+        self.is_wall_timed_out = self.is_wall_timed_out or other.is_wall_timed_out
+        self.is_timer_triggered = self.is_timer_triggered or other.is_timer_triggered
         self.max_memory_upper_bound_kib = max(
             self.max_memory_upper_bound_kib, other.max_memory_upper_bound_kib
         )
@@ -277,85 +384,36 @@ class ProcessStats:
             self.exit_signal = other.exit_signal
 
 
-def wait_procs(procs: list[Process]) -> None:
-    """
-    Wait until all processes either terminate or meet their deadlines.
-    This procedures assumes SIGCHILD is blocked before any creation of child processes.
-    """
-    # Block SIGCHLD so we can wait for it explicitly
-    pid_to_proc: dict[int, Process] = {p.pid: p for p in procs}
-    remaining_pids: set[int] = set(p.pid for p in procs)
+def run_procs(procs: list[Process]) -> list[ProcessStats]:
     try:
-        while remaining_pids:
-            pid = -1
-            while pid == -1:
-                # here calling wait3() should block, so no busy waiting
-                pid, status, rusage = os.wait3(0)
-                poll_time = time.monotonic()
-            assert pid in remaining_pids
-            pid_to_proc[pid].post_wait(poll_time, status, rusage)
-            remaining_pids.remove(pid)
+        for p in procs:
+            p.run()
+        return [p.collect() for p in procs]
     finally:
-        # Force kill the children to prevent orphans
-        # We should never recieve other singals other than SIGINT (and SIGKILL)
-        for pid in remaining_pids:
-            pid_to_proc[pid].safe_kill()
+        for p in procs:
+            p.terminate()
 
 
-def wait_for_outputs(proc: Process, truncate_length: int = 16384) -> tuple[str, str]:
+def wait_for_outputs(*fds: int, truncate_length: int = 16384):
     """
-    Wait for the conclusion of the processes in the list, avoiding
-    starving for input and output.
-
-    procs: a list of processes as returned by Popen.
-
-    return: stdout and stderr outputs.
-
-    This function is modified from cms-dev:cms/grading/Sandbox.py#L66.
+    TODO
     """
-    # Read stdout and stderr to the end without having to block
-    # because of insufficient buffering (and without allocating too
-    # much memory). Unix specific.
 
-    stdout, stderr = b"", b""
+    outputs: dict[int, bytes] = {fd: b"" for fd in fds}
 
-    if proc.stdout is not None:
-        os.set_blocking(proc.stdout.fileno(), False)
-    if proc.stderr is not None:
-        os.set_blocking(proc.stderr.fileno(), False)
+    for fd in fds:
+        os.set_blocking(fd, False)
 
-    try:
-        while True:
-            to_read = (
-                [proc.stdout]
-                if proc.stdout is not None and not proc.stdout.closed
-                else []
-            ) + (
-                [proc.stderr]
-                if proc.stderr is not None and not proc.stderr.closed
-                else []
-            )
-            if len(to_read) == 0:
-                break
-            available_read = select.select(to_read, [], [], 1.0)[0]
-            for file in available_read:
-                content = file.read(8192)
-                if type(content) is str:
-                    content = content.encode()
-                if len(content) == 0:  # EOF
-                    file.close()
-                    continue
-                if file is proc.stdout:
-                    stdout += content
-                else:
-                    stderr += content
+    remain = [fd for fd in fds]
+    while len(remain):
+        avails = select.select(remain, [], [], 1.0)[0]
+        for fd in avails:
+            content = os.read(fd, 8192)
+            outputs[fd] += content
+            outputs[fd] = outputs[fd][:truncate_length]
+            if len(content) == 0:  # EOF
+                remain.remove(fd)
+    for fd in fds:
+        os.close(fd)
 
-        _, status, rusage = os.wait4(proc.pid, 0)
-        poll_time = time.monotonic()
-        proc.post_wait(poll_time, status, rusage)
-    finally:
-        proc.safe_kill()
-    return (
-        stdout[:truncate_length].decode(errors="ignore"),
-        stderr[:truncate_length].decode(errors="ignore"),
-    )
+    return [outputs[fd].decode() for fd in fds]

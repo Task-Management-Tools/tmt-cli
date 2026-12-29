@@ -6,7 +6,7 @@ from pathlib import Path
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config.config import ProblemConfigMultipass
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, wait_procs
+from internal.process import Process, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     CompilationOutcome,
@@ -168,20 +168,19 @@ class ICPCMultipassSolutionStep(BatchSolutionStep):
 
             solution = Process(
                 solution_exec_command,
-                preexec_fn=lambda: os.chdir(solution_workdir.path),
-                stdin_redirect=f_sol_stdin,
-                stdout_redirect=f_sol_stdout,
-                stderr_redirect=f_sol_stderr,
+                stdin=f_sol_stdin,
+                stdout=f_sol_stdout,
+                stderr=f_sol_stderr,
                 time_limit_sec=self.time_limit_sec,
                 memory_limit_mib=self.memory_limit_mib,
                 output_limit_mib=self.output_limit_mib,
+                cwd=solution_workdir.path,
             )
-            wait_procs([solution])
+            (stat,) = run_procs([solution])
             copy_to_log(f_sol_stdout)
             move_to_log(f_sol_stderr)
             del f_sol_stderr
 
-            stat = ProcessStats.collect(solution)
             stats_all.add(stat)
             # Check each instead of all
             verdict, reason = self.are_solutions_abnormal_exit(stat)
@@ -210,33 +209,33 @@ class ICPCMultipassSolutionStep(BatchSolutionStep):
                 interactor_exec_command
                 + interactor_required_args
                 + self.config.interactor.arguments,
-                preexec_fn=lambda: os.chdir(interact_workdir.path),
-                stdin_redirect=f_sol_stdout,
-                stdout_redirect=f_interact_stdout,
-                stderr_redirect=f_interact_stderr,
+                stdin=f_sol_stdout,
+                stdout=f_interact_stdout,
+                stderr=f_interact_stderr,
                 time_limit_sec=config.trusted_step_time_limit_sec,
                 memory_limit_mib=config.trusted_step_memory_limit_mib,
                 output_limit_mib=config.trusted_step_output_limit_mib,
+                cwd=interact_workdir.path,
             )
-            wait_procs([interactor])
+            (interactor_stat,) = run_procs([interactor])
             remove(f_sol_stdout)
             remove(f_interact_testcase_answer)
             move_to_log(f_interact_stdout)
             move_to_log(f_interact_stderr)
 
             # Check interactor response
-            if interactor.is_timedout:
+            if interactor_stat.is_timed_out:
                 verdict = EvaluationOutcome.CHECKER_TIMEDOUT
                 score = 0.0
                 break
-            if interactor.is_signaled_exit:
+            if interactor_stat.exit_signal:
                 verdict = EvaluationOutcome.CHECKER_CRASHED
                 score = 0.0
                 break
 
             has_next_input = os.path.exists(f_interact_nextpass)
             # check if the solution is actually correct
-            if interactor.exit_code == 42:
+            if interactor_stat.exit_code == 42:
                 if has_next_input:
                     # Move out of the feedbackdir
                     f_next_input = interact_workdir.file(
@@ -250,7 +249,7 @@ class ICPCMultipassSolutionStep(BatchSolutionStep):
                     score = 1.0
                     reason = get_interactor_feedback()
                     break
-            elif interactor.exit_code == 43:
+            elif interactor_stat.exit_code == 43:
                 if has_next_input:
                     verdict = EvaluationOutcome.CHECKER_FAILED
                     score = 0.0

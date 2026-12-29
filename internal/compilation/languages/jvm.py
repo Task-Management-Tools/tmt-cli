@@ -1,4 +1,5 @@
 import os
+import shutil
 
 from .base import Language
 
@@ -17,7 +18,8 @@ class JVMLanguage(Language):
         executable_filename_base: str,
         executable_stack_mib: int,
     ) -> list[str]:
-        java = os.getenv("JAVA", "java")
+        java = shutil.which(os.getenv("JAVA", "java"))
+        # TODO error report
         # Some java environments would fail due to a hard stack limit of 1 GiB
         executable_stack_mib = min(executable_stack_mib, 1024)
         return [

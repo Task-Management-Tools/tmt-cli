@@ -8,7 +8,7 @@ from internal.compilation import (
     make_clean,
     get_run_single_command,
 )
-from internal.process import Process, wait_procs
+from internal.process import Process, run_procs
 from internal.steps.utils import requires_sandbox
 from internal.outcomes import (
     EvaluationOutcome,
@@ -136,15 +136,15 @@ class ICPCCheckerStep(CheckerStep):
             checker_exec_command
             + [input_file, answer_file, feedback_dir.path + os.sep]
             + self.arguments,
-            preexec_fn=lambda: os.chdir(self.sandbox.checker.path),
-            stdin_redirect=stats.output_file,
-            stdout_redirect=checker_out_file,
-            stderr_redirect=checker_err_file,
+            stdin=stats.output_file,
+            stdout=checker_out_file,
+            stderr=checker_err_file,
             time_limit_sec=self.limits.trusted_step_time_limit_sec,
             memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
             output_limit_mib=self.limits.trusted_step_output_limit_mib,
+            cwd=self.sandbox.checker.path,
         )
-        wait_procs([checker_process])
+        (checker_stat,) = run_procs([checker_process])
 
         shutil.copy(
             checker_out_file, self.context.log_file(os.path.basename(checker_out_file))
@@ -170,13 +170,13 @@ class ICPCCheckerStep(CheckerStep):
                 self.context.log_file(f"{codename}.check.feedback"),
             )
 
-        if checker_process.is_timedout:
+        if checker_stat.is_timed_out:
             verdict, score = EvaluationOutcome.CHECKER_TIMEDOUT, 0.0
-        elif checker_process.is_signaled_exit:
+        elif checker_stat.exit_signal:
             verdict, score = EvaluationOutcome.CHECKER_CRASHED, 0.0
-        elif checker_process.exit_code == 42:
+        elif checker_stat.exit_code == 42:
             verdict, score = EvaluationOutcome.ACCEPTED, 1.0
-        elif checker_process.exit_code == 43:
+        elif checker_stat.exit_code == 43:
             if os.path.getsize(stats.output_file) == 0:
                 verdict, score = EvaluationOutcome.NO_OUTPUT, 0.0
             else:

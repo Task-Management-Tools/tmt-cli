@@ -1,6 +1,6 @@
 import os
 import shutil
-import subprocess
+import signal
 
 from internal.compilation import (
     make_compile_wildcard,
@@ -8,7 +8,7 @@ from internal.compilation import (
     get_run_single_command,
 )
 from internal.context import TMTContext, SandboxDirectory
-from internal.process import Process, wait_procs
+from internal.process import Process, run_procs
 from internal.outcomes import CompilationResult, GenerationResult, ExecutionOutcome
 from internal.exceptions import TMTMissingFileError
 from internal.steps.utils import requires_sandbox
@@ -73,22 +73,23 @@ class GenerationStep:
             start_parsing_index = 0
 
             # Preprocess: replace manual
+            # TODO fix this
             if commands[0][0] == "manual":
                 if len(commands[0]) == 2:
                     commands[0] = [
-                        "cat",
+                        shutil.which("cat"),
                         self.context.path.replace_with_manual(commands[0][1]),
                     ]
                     start_parsing_index = 1
                 elif len(commands[0]) == 3:
                     commands = [
                         [
-                            "cp",
+                            shutil.which("cp"),
                             self.context.path.replace_with_manual(commands[0][2]),
                             sandbox_testcase_output,
                         ],
                         [
-                            "cat",
+                            shutil.which("cat"),
                             self.context.path.replace_with_manual(commands[0][1]),
                         ],
                     ] + commands[1:]
@@ -109,52 +110,39 @@ class GenerationStep:
                 commands[i] = generator_command + commands[i][1:]
 
             # Launch each command, chaining stdin/stdout
-            generator_processes: list[Process] = []
-            prev_proc = None
+            generator_procs: list[Process] = []
 
-            try:
-                for i, command in enumerate(commands, 1):
-                    sandbox_err_file_base = (
-                        f"{code_name}.gen.{i}.err"
-                        if len(commands) > 1
-                        else f"{code_name}.gen.err"
-                    )
-                    sandbox_err_file = self.workdir.file(sandbox_err_file_base)
-                    sandbox_logs.append(sandbox_err_file)
+            last_pipe: int = -1
+            for i, command in enumerate(commands, 1):
+                sandbox_err_file_base = (
+                    f"{code_name}.gen.{i}.err"
+                    if len(commands) > 1
+                    else f"{code_name}.gen.err"
+                )
+                sandbox_err_file = self.workdir.file(sandbox_err_file_base)
+                sandbox_logs.append(sandbox_err_file)
 
-                    # For the first command, stdin is closed (None)
-                    stdin = None
-                    if prev_proc is not None:
-                        stdin = prev_proc.stdout
+                proc = Process(
+                    command,
+                    cwd=self.workdir.path,
+                    stderr=sandbox_err_file,
+                    time_limit_sec=self.limits.trusted_step_time_limit_sec,
+                    memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
+                )
+                # stdin is closed (first command) or last pipe (other commands)
+                if i == 1:
+                    proc.set_stdin(os.devnull)
+                else:
+                    proc.set_stdin(last_pipe)
+                # stdout is the file (last command) or a pipe (other commands)
+                if i == len(commands):
+                    proc.set_stdout(sandbox_testcase_input)
+                else:
+                    last_pipe = proc.set_stdout_pipe()
 
-                    # For the last command, stdout goes to the file; otherwise to a pipe
-                    stdout_redirect = (
-                        sandbox_testcase_input if i == len(commands) else None
-                    )
+                generator_procs.append(proc)
 
-                    proc = Process(
-                        command,
-                        preexec_fn=lambda: os.chdir(self.workdir.path),
-                        stdin=stdin,
-                        stdout=subprocess.PIPE,
-                        stdout_redirect=stdout_redirect,
-                        stderr_redirect=sandbox_err_file,
-                        time_limit_sec=self.limits.trusted_step_time_limit_sec,
-                        memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
-                    )
-
-                    # Close the unnecessary pipes in the parent,
-                    # allowing the child to receive EOF when it's done
-                    if prev_proc:
-                        prev_proc.stdout.close()
-
-                    generator_processes.append(proc)
-                    prev_proc = proc
-
-                assert generator_processes[-1].stdout is not None
-                generator_processes[-1].stdout.close()
-            finally:
-                wait_procs(generator_processes)
+            stats = run_procs(generator_procs)
 
             # Move testcase input
             shutil.move(
@@ -192,8 +180,8 @@ class GenerationStep:
             # Check generation program status
             result.input_generation = ExecutionOutcome.SUCCESS
 
-            for i, process in enumerate(generator_processes):
-                if process.is_timedout:
+            for i, stat in enumerate(stats):
+                if stat.is_timed_out:
                     result.input_generation = ExecutionOutcome.TIMEDOUT
 
                     for command in commands:
@@ -202,24 +190,27 @@ class GenerationStep:
                         [" ".join(command) for command in commands]
                     )
                     result.reason = (
-                        f"Generator command `{full_command}' timed-out (time consumed: {process.wall_clock_time_sec:3f}). "
-                        "If this is expected, consider raising trusted step time limit."
+                        f"Generator command `{full_command}' timed-out "
+                        f"(time consumed: {stat.wall_clock_time_sec:3f}). "
+                        "If it is expected, consider raising trusted step time limit."
                     )
 
-                elif process.status != 0:
+                elif stat.exit_code or stat.exit_signal != 0:
                     result.input_generation = ExecutionOutcome.CRASHED
 
                     command = commands[i]
                     command[0] = os.path.basename(command[0])
 
-                    if process.is_signaled_exit:
+                    if stat.exit_signal:
                         result.reason = (
-                            f"Generator command `{' '.join(command)}' crashed (killed by signal {process.exit_signal}). "
+                            f"Generator command `{' '.join(command)}' crashed "
+                            f"(killed by signal {signal.strsignal(stat.exit_signal)}). "
                             "This could be out-of-memory crash, see trusted step memory limit for more information."
                         )
                     else:
                         result.reason = (
-                            f"Generator command `{' '.join(command)}' crashed (exit status {process.exit_code}). "
+                            f"Generator command `{' '.join(command)}' crashed "
+                            f"(exit code {stat.exit_code}). "
                             "This could be out-of-memory crash, see trusted step memory limit for more information."
                         )
 

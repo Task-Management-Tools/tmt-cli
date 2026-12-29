@@ -13,7 +13,7 @@ from internal.outcomes import (
     CompilationResult,
     EvaluationStats,
 )
-from internal.process import Process, wait_procs
+from internal.process import Process, run_procs
 from internal.steps.utils import requires_sandbox
 
 from .base import CheckerStep
@@ -263,16 +263,16 @@ class CMSCheckerStep(CheckerStep):
 
             checker_process = Process(
                 checker_exec_command + [input_file, answer_file, output_file],
-                preexec_fn=lambda: os.chdir(self.sandbox.checker.path),
-                stdin=None,
-                stdout_redirect=checker_out_file,
-                stderr_redirect=checker_err_file,
+                stdin=os.devnull,
+                stdout=checker_out_file,
+                stderr=checker_err_file,
                 time_limit_sec=self.limits.trusted_step_time_limit_sec,
                 memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
                 output_limit_mib=self.limits.trusted_step_output_limit_mib,
+                cwd=self.sandbox.checker.path,
             )
 
-            wait_procs([checker_process])
+            (checker_stat,) = run_procs([checker_process])
 
             shutil.copy(
                 checker_out_file,
@@ -284,10 +284,10 @@ class CMSCheckerStep(CheckerStep):
             )
 
             display, reason = None, ""
-            if checker_process.is_timedout:
+            if checker_stat.is_timed_out:
                 score = 0.0
                 verdict = EvaluationOutcome.CHECKER_TIMEDOUT
-            elif checker_process.is_signaled_exit or checker_process.exit_code:
+            elif checker_stat.exit_signal or checker_stat.exit_code:
                 score = 0.0
                 verdict = EvaluationOutcome.CHECKER_CRASHED
             else:

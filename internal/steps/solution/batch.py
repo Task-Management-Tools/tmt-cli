@@ -13,9 +13,8 @@ from internal.outcomes import (
     CompilationResult,
     EvaluationOutcome,
     EvaluationStats,
-    ProcessStats,
 )
-from internal.process import Process, wait_procs
+from internal.process import Process, run_procs
 from internal.steps.utils import CompilationJob, CompilationSlot, requires_sandbox
 
 from .base import SolutionStep
@@ -151,15 +150,15 @@ class BatchSolutionStep(SolutionStep):
         )
         solution = Process(
             solution_exec_command,
-            preexec_fn=lambda: os.chdir(workdir.path),
-            stdin_redirect=sandbox_input_file,
-            stdout_redirect=sandbox_output_file,
-            stderr_redirect=sandbox_error_file,
+            stdin=sandbox_input_file,
+            stdout=sandbox_output_file,
+            stderr=sandbox_error_file,
             time_limit_sec=self.time_limit_sec,
             memory_limit_mib=self.memory_limit_mib,
             output_limit_mib=self.output_limit_mib,
+            cwd=workdir.path,
         )
-        wait_procs([solution])
+        (stat,) = run_procs([solution])
 
         if pathlib.Path(sandbox_input_file).exists():
             os.unlink(sandbox_input_file)
@@ -168,15 +167,14 @@ class BatchSolutionStep(SolutionStep):
         pathlib.Path(sandbox_error_file).touch()
         shutil.move(sandbox_error_file, self.context.log_file(file_err_name))
 
-        stats = ProcessStats.collect(solution)
-        verdict, reason = self.are_solutions_abnormal_exit(stats)
+        verdict, reason = self.are_solutions_abnormal_exit(stat)
         if not pathlib.Path(sandbox_output_file).exists():
             verdict = EvaluationOutcome.NO_FILE
             sandbox_output_file = None
 
         return EvaluationStats(
             codename=codename,
-            run_stats=stats,
+            run_stats=stat,
             verdict=verdict,
             reason=reason,
             output_file=sandbox_output_file,

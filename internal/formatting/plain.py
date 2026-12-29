@@ -226,7 +226,7 @@ class PlainFormatter(Formatter):
     ) -> None:
         stats = result.run_stats
         self.print(
-            self.format_time_usage(stats.cpu_time_sec, stats.timer_triggered),
+            self.format_time_usage(stats.cpu_time_sec, stats.is_timer_triggered),
             self.ANSI_RESET,
         )
         self.print(" / ")
