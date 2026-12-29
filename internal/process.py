@@ -5,7 +5,6 @@ import select
 import signal
 import subprocess
 import resource
-import platform
 
 from pathlib import Path
 import shutil
@@ -119,8 +118,7 @@ class Process:
         self.args = args
         self.config_args: list[str] = []
 
-        deadline = int(time_limit_sec * 1000)
-        deadline += 1000 if platform.system() == "Darwin" else 250
+        deadline = int(time_limit_sec * 1000) + 500
         self.config_args.extend(["t", str(deadline)])
 
         if memory_limit_mib != resource.RLIM_INFINITY:
@@ -242,77 +240,6 @@ class Process:
             # We can kill here since this process is not collectable afterwards
             self.terminate()
         return stdout, stderr, stat
-
-    # def wait4(self) -> int | None:
-    #     if self.returncode is None:
-    #         pid, status, rusage = os.wait4(self.pid, os.WNOHANG)
-    #         poll_time = time.monotonic()
-    #         if pid != 0:
-    #             self.post_wait(poll_time, status, rusage)
-    #     elif not isinstance(self.returncode, int):
-    #         raise ValueError("Process returncode is not int nor None")
-    #     return self.returncode
-
-    # @property
-    # def cpu_time_sec(self) -> float:
-    #     return self.rusage.ru_utime + self.rusage.ru_stime
-
-    # @property
-    # def wall_clock_time_sec(self) -> float:
-    #     return self.poll_time - self.popen_time
-
-    # # This is RSS (which is what we acutally want)
-    # @property
-    # def max_rss_kib(self) -> int:
-    #     """
-    #     Returns the maximum RSS in KiB.
-    #     Note that if we cannot know the exact RSS used (when the max RSS is smaller than the Python process), it will return -1.
-    #     That is, if this property is -1, then it means the exact RSS is unknown and likely negligible.
-    #     See :prop:`rss_detectable_lb_kib` to get the upper bound of the RSS.
-    #     """
-    #     if self.rusage.ru_maxrss <= self._prefork_rusage.ru_maxrss:
-    #         return -1
-    #     if platform.system() == "Darwin":
-    #         return (self.rusage.ru_maxrss + 1023) // 1024
-    #     return self.rusage.ru_maxrss
-
-    # @property
-    # def rss_detectable_lb_kib(self) -> int:
-    #     """
-    #     Returns the lower bound of the detectable RSS usage in KiB.
-    #     """
-    #     if platform.system() == "Darwin":
-    #         return (self._prefork_rusage.ru_maxrss + 1023) // 1024
-    #     return self._prefork_rusage.ru_maxrss
-
-    # # We cannot know with this type of execution, so return -1 instead
-    # @property
-    # def max_vss_bytes(self) -> int:
-    #     return -1
-
-    # @property
-    # def exit_signal(self):
-    #     return os.WTERMSIG(self.status) if os.WIFSIGNALED(self.status) else 0
-
-    # @property
-    # def exit_code(self):
-    #     return os.WEXITSTATUS(self.status) if os.WIFEXITED(self.status) else 0
-
-    # @property
-    # def is_signaled_exit(self):
-    #     return os.WIFSIGNALED(self.status)
-
-    # @property
-    # def is_cpu_timedout(self):
-    #     return self.cpu_time_sec > self.time_limit_sec
-
-    # @property
-    # def is_wall_clock_timedout(self):
-    #     return self.wall_clock_time_sec > self.time_limit_sec
-
-    # @property
-    # def is_timedout(self):
-    #     return self.is_cpu_timedout or self.is_wall_clock_timedout
 
 
 @dataclass

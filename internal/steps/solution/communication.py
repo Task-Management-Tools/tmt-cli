@@ -1,5 +1,4 @@
 import os
-import platform
 import shutil
 
 from pathlib import Path
@@ -149,10 +148,7 @@ class CommunicationSolutionStep(BatchSolutionStep):
             manager_exec_args.append(solution_s2m_fifo_filename[i])
             manager_exec_args.append(solution_m2s_fifo_filename[i])
 
-        if platform.system() == "Darwin":
-            manager_time_limit = (self.time_limit_sec + 3) * self.num_procs
-        else:
-            manager_time_limit = (self.time_limit_sec + 0.5) * self.num_procs
+        manager_time_limit = (self.time_limit_sec + 1) * self.num_procs
 
         manager = Process(
             manager_exec_command + manager_exec_args,

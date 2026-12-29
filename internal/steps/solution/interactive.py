@@ -1,5 +1,4 @@
 import os
-import platform
 import shutil
 
 from pathlib import Path
@@ -151,10 +150,8 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             sandbox_interactor_answer_file,
             sandbox_interactor_feedback_dir.path + os.sep,  # required in ICPC format
         ]
-        if platform.system() == "Darwin":
-            interactor_time_limit = (self.time_limit_sec + 3) * 2
-        else:
-            interactor_time_limit = (self.time_limit_sec + 0.5) * 2
+        interactor_time_limit = (self.time_limit_sec + 1) * 2
+
         interactor = Process(
             interactor_exec_command + interactor_exec_args,
             stdin=sol_out,
