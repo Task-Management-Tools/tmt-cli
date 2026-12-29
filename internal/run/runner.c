@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -159,11 +160,6 @@ int main(int argc, char *argv[])
             die_call("setrlimit");
     }
 
-    /* Pipe for reporting post-fork rusage and execve failure.  */
-    int pfd[2];
-    if (pipe(pfd) == -1)
-        die_call("pipe");
-
     /* Block these signals:
        SIGINT: Python can kill this runner (KeyboardInterrupt)
        SIGCHLD: the child finishes (not reliable on macOS, see below)
@@ -180,61 +176,96 @@ int main(int argc, char *argv[])
     if (sigprocmask(SIG_BLOCK, &sigset, &old) == -1)
         die_call("sigprocmask");
 
-    pid_t pid = fork();
-    if (pid == -1)
-        die_call("fork");
-
-    /* Child */
-    if (pid == 0)
+    pid_t pid;
+    long init_rss;
+    /* On Linux we use fork + exec since posix_spawn is not a system call and we need
+       to measure rusage.  */
+    if (TMT_LINUX)
     {
-        sigprocmask(SIG_SETMASK, &old, NULL);
-        close(pfd[0]);
+        /* Pipe for reporting post-fork rusage and execve failure.  */
+        int pfd[2];
+        if (pipe(pfd) == -1)
+            die_call("pipe");
 
-        /* In rare cases the FDs can be duplicates, so dup then close.  */
-        if (stdin_fd != -1)
-            dup2(stdin_fd, 0);
-        if (stdout_fd != -1)
-            dup2(stdout_fd, 1);
-        if (stderr_fd != -1)
-            dup2(stderr_fd, 2);
-        close(stdin_fd);
-        close(stdout_fd);
-        close(stderr_fd);
+        pid = fork();
+        if (pid == -1)
+            die_call("fork");
 
-        struct rusage usage;
-        getrusage(RUSAGE_SELF, &usage);
-        /* It is not possible to have a pipe with buffer less than 8 bytes, and if
-           parent died we don't care anyways.  */
-        (void)write(pfd[1], &usage.ru_maxrss, sizeof(long));
-
-        fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
-        if (execv(argv[idx + 1], argv + (idx + 1)) == -1)
+        /* Child */
+        if (pid == 0)
         {
-            /* Write one byte to tell that we have failed */
-            write(pfd[1], "X", 1);
-            die_call("execv");
+            sigprocmask(SIG_SETMASK, &old, NULL);
+            close(pfd[0]);
+
+            /* In rare cases the FDs can be duplicates, so dup then close.  */
+            if (stdin_fd != -1)
+                dup2(stdin_fd, 0);
+            if (stdout_fd != -1)
+                dup2(stdout_fd, 1);
+            if (stderr_fd != -1)
+                dup2(stderr_fd, 2);
+            close(stdin_fd);
+            close(stdout_fd);
+            close(stderr_fd);
+
+            struct rusage usage;
+            getrusage(RUSAGE_SELF, &usage);
+            /* It is not possible to have a pipe with buffer less than 8 bytes, and if
+               parent died we don't care anyways.  */
+            (void)write(pfd[1], &usage.ru_maxrss, sizeof(long));
+
+            fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+            if (execv(argv[idx + 1], argv + (idx + 1)) == -1)
+            {
+                /* Write one byte to tell that we have failed */
+                write(pfd[1], "X", 1);
+                die_call("execv");
+            }
         }
+
+        /* Parent.  */
+        close(pfd[1]);
+        if (read(pfd[0], &init_rss, sizeof(long)) != sizeof(long))
+        {
+            kill(pid, SIGKILL);
+            die("cannot read initial memory watermark");
+        }
+        /* This is either 0 (EOF) or 1 (child exec failure).  */
+        if (read(pfd[0], &(char){0}, 1) > 0)
+            die("child execv failed");
+    }
+    /* On macOS we use posix_spawn.  */
+    else
+    {
+        posix_spawn_file_actions_t act;
+        posix_spawn_file_actions_init(&act);
+        if (stdin_fd != -1)
+            posix_spawn_file_actions_adddup2(&act, stdin_fd, 0);
+        if (stdout_fd != -1)
+            posix_spawn_file_actions_adddup2(&act, stdout_fd, 1);
+        if (stderr_fd != -1)
+            posix_spawn_file_actions_adddup2(&act, stderr_fd, 2);
+        posix_spawn_file_actions_addclose(&act, stdin_fd);
+        posix_spawn_file_actions_addclose(&act, stdout_fd);
+        posix_spawn_file_actions_addclose(&act, stderr_fd);
+
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
+        posix_spawnattr_setsigmask(&attr, &old);
+        int ret = posix_spawn(&pid,
+                              argv[idx + 1], &act, &attr, argv + (idx + 1), environ);
+        if (ret != 0)
+            die("posix_spawn: %s\n", strerror(ret));
     }
 
-    /* Parent */
-    close(pfd[1]);
     close(stdin_fd);
     close(stdout_fd);
     close(stderr_fd);
 
     int wstatus;
-    long init_rss;
     struct timespec time_start, time_end;
     struct rusage usage;
-
-    if (read(pfd[0], &init_rss, sizeof(long)) != sizeof(long))
-    {
-        kill(pid, SIGKILL);
-        die("cannot read initial memory watermark");
-    }
-    /* This is either 0 (EOF) or 1 (child exec failure).  */
-    if (read(pfd[0], &(char){0}, 1) > 0)
-        die("child execv failed");
 
     clock_gettime(CLOCK_MONOTONIC, &time_start);
 
