@@ -13,7 +13,7 @@ from internal.outcomes import (
     CompilationResult,
     EvaluationStats,
 )
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.steps.utils import requires_sandbox
 
 from .base import CheckerStep
@@ -284,7 +284,11 @@ class CMSCheckerStep(CheckerStep):
             )
 
             display, reason = None, ""
-            if checker_stat.is_timed_out:
+            if isinstance(checker_stat, ProcessFailed):
+                score = 0.0
+                verdict = EvaluationOutcome.INTERNAL_ERROR
+                reason = checker_stat.stderr
+            elif checker_stat.is_timed_out:
                 score = 0.0
                 verdict = EvaluationOutcome.CHECKER_TIMEDOUT
             elif checker_stat.exit_signal or checker_stat.exit_code:

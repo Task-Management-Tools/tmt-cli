@@ -6,7 +6,7 @@ from pathlib import Path
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config.config import ProblemConfigMultipass
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     CompilationOutcome,
@@ -153,7 +153,7 @@ class ICPCMultipassSolutionStep(BatchSolutionStep):
         # Run
         max_passes = self.config.solution.execution.max_passes
         f_next_input = f_testcase_input
-        stats_all = ProcessStats.empty()
+        stats_all: ProcessStats | ProcessFailed = ProcessStats.empty()
         verdict: EvaluationOutcome
         score: float
         reason = ""
@@ -224,6 +224,11 @@ class ICPCMultipassSolutionStep(BatchSolutionStep):
             move_to_log(f_interact_stderr)
 
             # Check interactor response
+            if isinstance(interactor_stat, ProcessFailed):
+                verdict = EvaluationOutcome.INTERNAL_ERROR
+                score = 0.0
+                reason = interactor_stat.stderr
+                break
             if interactor_stat.is_timed_out:
                 verdict = EvaluationOutcome.CHECKER_TIMEDOUT
                 score = 0.0

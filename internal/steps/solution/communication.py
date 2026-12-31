@@ -6,7 +6,7 @@ from pathlib import Path
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config.config import ProblemConfigCommunication
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     EvaluationOutcome,
@@ -190,7 +190,7 @@ class CommunicationSolutionStep(BatchSolutionStep):
                 solution.set_stdout(solution_s2m_fifo_filename[i])
             solutions.append(solution)
 
-        manager_stats, *solution_stats = run_procs([manager] + solutions)
+        manager_stat, *solution_stats = run_procs([manager] + solutions)
 
         # Save logs
         def copy_to_log(abs_path: str):
@@ -203,16 +203,19 @@ class CommunicationSolutionStep(BatchSolutionStep):
             copy_to_log(solution_err_filename[i])
 
         # Collect stats and determine verdict
-        overall_stats = ProcessStats.empty()
+        overall_stats: ProcessStats | ProcessFailed = ProcessStats.empty()
         for stat in solution_stats:
             overall_stats.add(stat)
 
         verdict, reason = self.are_solutions_abnormal_exit(overall_stats)
 
         # Let manager crashed/failure override
-        if manager_stats.is_timed_out:
+        if isinstance(manager_stat, ProcessFailed):
+            verdict = EvaluationOutcome.INTERNAL_ERROR
+            reason = manager_stat.stderr
+        elif manager_stat.is_timed_out:
             verdict = EvaluationOutcome.MANAGER_TIMEOUT
-        elif manager_stats.exit_signal or manager_stats.exit_code:
+        elif manager_stat.exit_signal or manager_stat.exit_code:
             verdict = EvaluationOutcome.MANAGER_CRASHED
 
         # Determine verdicts and score

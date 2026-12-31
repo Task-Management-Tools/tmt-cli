@@ -2,12 +2,11 @@ import os
 import shutil
 
 from pathlib import Path
-import signal
 
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config import ProblemConfigInteractive
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     EvaluationOutcome,
@@ -107,10 +106,6 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
 
         sandbox_interactor_feedback_dir.create()
 
-        def solution_preexec_fn():
-            os.chdir(self.sandbox.solution_invocation.path)
-            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-
         solution_sandbox_build_dir = self.sandbox.solution_compilation.subdir(
             "build"
         ).path
@@ -202,15 +197,20 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
 
         verdict, reason = self.are_solutions_abnormal_exit(solution_stat)
 
-        # Let interactor failure override
-        if interactor_stat.is_timed_out:
+        score: float
+        # Let interactor failure override first
+        if isinstance(interactor_stat, ProcessFailed):
+            verdict = EvaluationOutcome.INTERNAL_ERROR
+            score = 0.0
+            reason = interactor_stat.stderr
+        elif interactor_stat.is_timed_out:
             verdict = EvaluationOutcome.CHECKER_TIMEDOUT
+            score = 0.0
         elif interactor_stat.exit_signal:
             verdict = EvaluationOutcome.CHECKER_CRASHED
-
-        score: float
+            score = 0.0
         # Determine verdicts
-        if verdict is not EvaluationOutcome.RUN_SUCCESS:
+        elif verdict is not EvaluationOutcome.RUN_SUCCESS:
             score = 0.0
         elif interactor_stat.exit_code == 42:
             verdict = EvaluationOutcome.ACCEPTED

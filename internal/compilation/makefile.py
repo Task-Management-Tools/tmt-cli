@@ -8,7 +8,7 @@ from internal.outcomes import (
     CompilationResult,
     SingleCompilationResult,
 )
-from internal.process import Process
+from internal.process import Process, ProcessFailed
 from internal.exceptions import TMTMissingFileError
 
 from .languages import languages
@@ -91,12 +91,17 @@ def make_compile_wildcard(
         stdout, stderr, _ = make_emit_log_process.run_and_collect_outputs()
         allerr += stderr
 
+        if isinstance(stat, ProcessFailed):
+            allerr += stat.stderr
+            break
         if stat.exit_code or stat.exit_signal:
             break
 
     verdict: CompilationOutcome
     if make_all_process is None:
         verdict = CompilationOutcome.SUCCESS
+    elif isinstance(stat, ProcessFailed):
+        verdict = CompilationOutcome.FAILED
     elif stat.is_timed_out:
         verdict = CompilationOutcome.TIMEDOUT
     elif stat.exit_code or stat.exit_signal:
@@ -183,7 +188,10 @@ def make_compile_target(
     stderr += log
 
     verdict: CompilationOutcome
-    if stat.is_timed_out:
+    if isinstance(stat, ProcessFailed):
+        verdict = CompilationOutcome.FAILED
+        stderr += stat.stderr
+    elif stat.is_timed_out:
         verdict = CompilationOutcome.TIMEDOUT
     elif stat.exit_code or stat.exit_signal != 0:
         verdict = CompilationOutcome.FAILED

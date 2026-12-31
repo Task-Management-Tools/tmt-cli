@@ -8,7 +8,7 @@ from internal.compilation import (
     get_run_single_command,
 )
 from internal.context import TMTContext, SandboxDirectory
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.outcomes import CompilationResult, GenerationResult, ExecutionOutcome
 from internal.exceptions import TMTMissingFileError
 from internal.steps.utils import requires_sandbox
@@ -181,6 +181,11 @@ class GenerationStep:
             result.input_generation = ExecutionOutcome.SUCCESS
 
             for i, stat in enumerate(stats):
+                if isinstance(stat, ProcessFailed):
+                    result.input_generation = ExecutionOutcome.FAILED
+                    result.reason = f"Runner failed: {stat.stderr}"
+                    return result
+
                 if stat.is_timed_out:
                     result.input_generation = ExecutionOutcome.TIMEDOUT
 

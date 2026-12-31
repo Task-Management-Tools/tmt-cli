@@ -3,7 +3,7 @@ import os
 from enum import Enum, unique
 from dataclasses import dataclass, field
 
-from internal.process import ProcessStats
+from internal.process import ProcessFailed, ProcessStats
 
 
 @unique
@@ -134,7 +134,7 @@ class EvaluationOutcomeGroup(Enum):
 @dataclass
 class EvaluationStats:
     codename: str
-    run_stats: ProcessStats
+    run_stats: ProcessStats | ProcessFailed
     verdict: EvaluationOutcome
     reason: str = ""
     output_file: str | None = None
@@ -143,7 +143,7 @@ class EvaluationStats:
 @dataclass
 class EvaluationResult:
     codename: str
-    run_stats: ProcessStats
+    run_stats: ProcessStats | ProcessFailed
     score: float
     verdict: EvaluationOutcome
     override_verdict_display: str | None = None
@@ -338,6 +338,9 @@ class TestsetResult:
     def combine(self, other: "EvaluationResult | TestsetResult"):
         if isinstance(other, EvaluationResult):
             stat = other.run_stats
+            if isinstance(stat, ProcessFailed):
+                self.verdict = EvaluationOutcome.INTERNAL_ERROR
+                return
             self.max_cpu_time_sec, self.is_timer_triggered = max(
                 (self.max_cpu_time_sec, self.is_timer_triggered),
                 (stat.cpu_time_sec, stat.is_timer_triggered),

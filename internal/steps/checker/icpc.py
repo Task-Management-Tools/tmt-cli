@@ -8,7 +8,7 @@ from internal.compilation import (
     make_clean,
     get_run_single_command,
 )
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.steps.utils import requires_sandbox
 from internal.outcomes import (
     EvaluationOutcome,
@@ -170,7 +170,10 @@ class ICPCCheckerStep(CheckerStep):
                 self.context.log_file(f"{codename}.check.feedback"),
             )
 
-        if checker_stat.is_timed_out:
+        if isinstance(checker_stat, ProcessFailed):
+            verdict, score = EvaluationOutcome.INTERNAL_ERROR, 0.0
+            reason = checker_stat.stderr
+        elif checker_stat.is_timed_out:
             verdict, score = EvaluationOutcome.CHECKER_TIMEDOUT, 0.0
         elif checker_stat.exit_signal:
             verdict, score = EvaluationOutcome.CHECKER_CRASHED, 0.0

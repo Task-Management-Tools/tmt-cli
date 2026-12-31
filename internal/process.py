@@ -73,26 +73,8 @@ try:
 except KeyboardInterrupt:
     pass
 
-# class Process:
-#     def __init__(
-#         self,
-#         *args,
-#         time_limit_sec: float,
-#         memory_limit_mib: int,
-#         output_limit_mib: int = resource.RLIM_INFINITY,
-#         stdin: int | str = None,
-#         stdout: int | str = None,
-#         stderr: int | str = None,
-#         cwd: str | None = None,
-#     ):
-#         pass
-
 
 class Process:
-    """
-    Extending subprocess.Popen.
-    """
-
     def __init__(
         self,
         args: list[str],
@@ -108,11 +90,30 @@ class Process:
         disable_sigpipe: bool = False,
     ):
         """
-        Simple but unsafe process sandbox for running programs and tracking time and
-        memory usage.
+        Simple process for tracking time and memory usage.
 
-        Parameters stdin, stdout, and stderr does not guarantee the opening order.
-        If needed, use helper functions `set_stdin`, `set_stdout` instead.
+        Args:
+            args (list[str]): The command line argument (include executable).
+                The executable must be a valid path from `cwd`.
+            time_limit_sec (float): Time limit, in second.
+            memory_limit_mib (int): Memory limit, in MiB. Supply resource.RLIM_INFINITY
+                for unlimited.
+            output_limit_mib (int): Output limit, in MiB. Supply resource.RLIM_INFINITY
+                for unlimited.
+            stdin (str | int | None): Redirection for stdin (see below).
+            stdout (str | int | None): Redirection for stdout (see below).
+            stderr (str | int | None): Redirection for stderr (see below).
+            cwd (str | None): Working directory for the spawned process.
+            env (dict[str, str] | None): Environment variables for the spawned process.
+            disable_sigpipe (bool): Whether to run `signal(SIGPIPE, SIG_IGN)` for the
+                process.
+
+        Parameters stdin, stdout, and stderr accepts a path (str) or FD (int). Passing
+        None makes it share the one with TMT, and should only be used if the process
+        does not use that FD at all. Use os.devnull to close it.
+
+        Passing them in the constructor does not guarantee the opening order.
+        Use helper functions instead `set_stdin`, `set_stdout` for ordering guarantee.
         """
 
         self.args = args
@@ -137,7 +138,6 @@ class Process:
         if disable_sigpipe:
             self.config_args.extend("p")
 
-        # TODO timedout?
         self.time_limit_sec: float = time_limit_sec
         self.cwd = cwd
         self.env = env
@@ -191,15 +191,12 @@ class Process:
         if not self.collected:
             self.popen.send_signal(signal.SIGINT)
 
-    def collect(self):
+    def collect(self) -> "ProcessStats | ProcessFailed":
         retcode = self.popen.wait()
         self.collected = True
 
-        # TODO: this should raise an error; it should be an internal error but not taking the entire TMT down
         if retcode != 0:
-            raise AssertionError(
-                "Internal error: runner crashed: " + self.popen.stderr.read().decode()
-            )
+            return ProcessFailed(self.args, self.popen.stderr.read().decode())
 
         (
             init_rss_kib,
@@ -227,19 +224,29 @@ class Process:
             exit_signal=exit_sig,
         )
 
-    def run_and_collect_outputs(self) -> tuple[str, str, "ProcessStats"]:
-        # TODO truncation?
+    def run_and_collect_outputs(
+        self, trunc_len: int = 16384
+    ) -> tuple[str, str, "ProcessStats | ProcessFailed"]:
         stdout_fd = self.set_stdout_pipe()
         stderr_fd = self.set_stderr_pipe()
 
         try:
             self.run()
-            stdout, stderr = wait_for_outputs(stdout_fd, stderr_fd)
+            stdout, stderr = wait_for_outputs(stdout_fd, stderr_fd, trunc_len=trunc_len)
             stat = self.collect()
         finally:
             # We can kill here since this process is not collectable afterwards
             self.terminate()
         return stdout, stderr, stat
+
+
+@dataclass
+class ProcessFailed:
+    args: list[str]
+    stderr: str
+
+    def add(self, _):
+        return self
 
 
 @dataclass
@@ -280,20 +287,9 @@ class ProcessStats:
             exit_signal=0,
         )
 
-    # @classmethod
-    # def collect(cls, process: Process):
-    #     return cls(
-    #         processes=1,
-    #         cpu_time_sec=process.cpu_time_sec,
-    #         wall_clock_time_sec=process.wall_clock_time_sec,
-    #         timer_triggered=process.timer_triggered,
-    #         max_memory_upper_bound_kib=process.rss_detectable_lb_kib,
-    #         max_memory_kib=process.max_rss_kib,
-    #         exit_code=process.exit_code,
-    #         exit_signal=process.exit_signal,
-    #     )
-
-    def add(self, other: "ProcessStats"):
+    def add(self, other: "ProcessStats | ProcessFailed"):
+        if isinstance(other, ProcessFailed):
+            return other
         self.processes += other.processes
         self.cpu_time_sec += other.cpu_time_sec
         self.wall_clock_time_sec = max(
@@ -311,7 +307,7 @@ class ProcessStats:
             self.exit_signal = other.exit_signal
 
 
-def run_procs(procs: list[Process]) -> list[ProcessStats]:
+def run_procs(procs: list[Process]) -> list[ProcessStats | ProcessFailed]:
     try:
         for p in procs:
             p.run()
@@ -321,9 +317,10 @@ def run_procs(procs: list[Process]) -> list[ProcessStats]:
             p.terminate()
 
 
-def wait_for_outputs(*fds: int, truncate_length: int = 16384):
+def wait_for_outputs(*fds: int, trunc_len: int = 16384):
     """
-    TODO
+    Wait and read data from all FDs without blocking them. Truncates all output buffer
+    to `trunc_len`.
     """
 
     outputs: dict[int, bytes] = {fd: b"" for fd in fds}
@@ -337,7 +334,7 @@ def wait_for_outputs(*fds: int, truncate_length: int = 16384):
         for fd in avails:
             content = os.read(fd, 8192)
             outputs[fd] += content
-            outputs[fd] = outputs[fd][:truncate_length]
+            outputs[fd] = outputs[fd][:trunc_len]
             if len(content) == 0:  # EOF
                 remain.remove(fd)
     for fd in fds:

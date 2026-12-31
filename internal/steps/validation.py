@@ -9,7 +9,7 @@ from internal.compilation import (
     get_run_single_command,
 )
 from internal.outcomes import CompilationResult, GenerationResult, ExecutionOutcome
-from internal.process import Process, run_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.exceptions import TMTMissingFileError
 from internal.steps.utils import requires_sandbox
 
@@ -138,6 +138,11 @@ class ValidationStep:
                     )
 
                     # Check if validator succeed
+                    if isinstance(stat, ProcessFailed):
+                        result.input_validation = ExecutionOutcome.FAILED
+                        result.reason = f"Runner failed: {stat.stderr}"
+                        return
+
                     if stat.is_timed_out:
                         result.input_validation = ExecutionOutcome.TIMEDOUT
                         result.reason = (
