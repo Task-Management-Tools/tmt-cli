@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -17,7 +18,6 @@
     do                                \
     {                                 \
         fprintf(stderr, __VA_ARGS__); \
-        fprintf(stderr, "\n");        \
         exit(EXIT_FAILURE);           \
     } while (0)
 
@@ -31,6 +31,14 @@
 #define TMT_KIB_PER_RUSAGE 1024
 #else
 #error "Unsupported platform"
+#endif
+
+#if (TMT_LINUX == 1)
+#include <sys/syscall.h>
+#include <linux/sched.h>
+#define syscall_clone(...) syscall(SYS_clone, __VA_ARGS__)
+#else
+#define syscall_clone(...) 1
 #endif
 
 /* Reject negative numbers */
@@ -183,19 +191,29 @@ int main(int argc, char *argv[])
     if (TMT_LINUX)
     {
         /* Pipe for reporting post-fork rusage and execve failure.  */
-        int pfd[2];
-        if (pipe(pfd) == -1)
-            die_call("pipe");
+        struct shared
+        {
+            struct rusage usage;
+            int execve_err;
+        } *s;
+        if ((s = mmap(NULL, sizeof(*s),
+                      PROT_READ | PROT_WRITE,
+                      MAP_SHARED | MAP_ANONYMOUS, -1, 0)) == NULL)
+            die_call("mmap");
+        s->execve_err = 0;
 
-        pid = fork();
+#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || defined(__i386__)
+        pid = syscall_clone(SIGCHLD | CLONE_VFORK, NULL, NULL, 0, NULL);
+#else
+#error "Unknown architecture for SYS_clone interface"
+#endif
         if (pid == -1)
-            die_call("fork");
+            die_call("clone");
 
         /* Child */
         if (pid == 0)
         {
             sigprocmask(SIG_SETMASK, &old, NULL);
-            close(pfd[0]);
 
             /* In rare cases the FDs can be duplicates, so dup then close.  */
             if (stdin_fd != -1)
@@ -208,31 +226,27 @@ int main(int argc, char *argv[])
             close(stdout_fd);
             close(stderr_fd);
 
-            struct rusage usage;
-            getrusage(RUSAGE_SELF, &usage);
-            /* It is not possible to have a pipe with buffer less than 8 bytes, and if
-               parent died we don't care anyways.  */
-            (void)write(pfd[1], &usage.ru_maxrss, sizeof(long));
-
-            fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
-            if (execv(argv[idx + 1], argv + (idx + 1)) == -1)
-            {
-                /* Write one byte to tell that we have failed */
-                write(pfd[1], "X", 1);
-                die_call("execv");
-            }
+            getrusage(RUSAGE_SELF, &(s->usage));
+            execve(argv[idx + 1], argv + (idx + 1), environ);
+            s->execve_err = errno;
+            _exit(EXIT_FAILURE);
         }
 
         /* Parent.  */
-        close(pfd[1]);
-        if (read(pfd[0], &init_rss, sizeof(long)) != sizeof(long))
+        init_rss = s->usage.ru_maxrss;
+        switch (s->execve_err)
         {
-            kill(pid, SIGKILL);
-            die("cannot read initial memory watermark");
+        case 0:
+            break;
+        case EACCES:
+        case ENOENT:
+        case ENOEXEC:
+        case ENOMEM:
+        case ENOTDIR:
+            die("execve: %s (path: %s)", strerror(s->execve_err), argv[idx + 1]);
+        default:
+            die("execve: %s", strerror(s->execve_err));
         }
-        /* This is either 0 (EOF) or 1 (child exec failure).  */
-        if (read(pfd[0], &(char){0}, 1) > 0)
-            die("child execv failed");
     }
     /* On macOS we use posix_spawn.  */
     else
@@ -255,8 +269,19 @@ int main(int argc, char *argv[])
         posix_spawnattr_setsigmask(&attr, &old);
         int ret = posix_spawn(&pid,
                               argv[idx + 1], &act, &attr, argv + (idx + 1), environ);
-        if (ret != 0)
-            die("posix_spawn: %s\n", strerror(ret));
+        switch (ret)
+        {
+        case 0:
+            break;
+        case EACCES:
+        case ENOENT:
+        case ENOEXEC:
+        case ENOMEM:
+        case ENOTDIR:
+            die("posix_spawn: %s (path: %s)", strerror(ret), argv[idx + 1]);
+        default:
+            die("posix_spawn: %s", strerror(ret));
+        }
     }
 
     close(stdin_fd);
@@ -284,7 +309,6 @@ int main(int argc, char *argv[])
             kill(pid, SIGKILL);
             killed = 1;
         }
-        fprintf(stderr, "get %s\n", strsignal(sig)); // DEBUG
         wait(&wstatus);
     }
     /* On macOS SIGCHLD is not always reliable, so we need to poll instead.  */
@@ -299,8 +323,7 @@ int main(int argc, char *argv[])
             sigwait(&sigset, &sig);
 
             clock_gettime(CLOCK_MONOTONIC, &time_end);
-            long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll
-                                      + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
+            long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
 
             if (sig == SIGINT || wall_clock_us > time_lim_ms * 1000)
             {
@@ -315,10 +338,8 @@ int main(int argc, char *argv[])
     clock_gettime(CLOCK_MONOTONIC, &time_end);
     getrusage(RUSAGE_CHILDREN, &usage);
 
-    long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll
-                            + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
-    long long cpu_clock_us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000ll
-                           + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
+    long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
+    long long cpu_clock_us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000ll + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
     long final_rss = usage.ru_maxrss;
 
     init_rss = (init_rss - 1) / TMT_KIB_PER_RUSAGE + 1;
@@ -327,12 +348,12 @@ int main(int argc, char *argv[])
     /* initial RSS, final RSS, cpu clock us, wall clock us,
        killed, exit code, exit signal */
     printf("%ld %ld %lld %lld %d %d %d\n",
-            init_rss,
-            final_rss,
-            cpu_clock_us,
-            wall_clock_us,
-            killed,
-            WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 0,
-            WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
+           init_rss,
+           final_rss,
+           cpu_clock_us,
+           wall_clock_us,
+           killed,
+           WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 0,
+           WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
     return 0;
 }
