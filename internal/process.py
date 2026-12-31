@@ -51,7 +51,7 @@ try:
             ):
                 subprocess.run(
                     [cc, "-x", "c", "-Os", "-s", "-o", str(exe_tmp), "-"],
-                    # stderr=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     check=True,
                     input=b'#line 1 "runner.c"\n' + src_content,
                 )

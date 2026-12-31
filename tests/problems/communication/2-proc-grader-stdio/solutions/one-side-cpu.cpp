@@ -10,10 +10,17 @@ namespace
     int shared_cnt = 0;
 }
 
+auto now()
+{
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return std::chrono::nanoseconds(ts.tv_sec * 1'000'000'000 + ts.tv_nsec);
+}
+
 int accumulateA(int n) { return shared_cnt += n; }
 int accumulateB(int n)
 {
-    auto prev = std::chrono::steady_clock::now();
-    while (std::chrono::steady_clock::now() - prev <= 300ms);
+    auto prev = now();
+    while (now() - prev <= 300ms);
     return shared_cnt += n;
 }

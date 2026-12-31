@@ -1,8 +1,15 @@
 #include <chrono>
 using namespace std::chrono_literals;
 
+auto now()
+{
+    timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return std::chrono::nanoseconds(ts.tv_sec * 1'000'000'000 + ts.tv_nsec);
+}
+
 int main()
 {
-    auto now = std::chrono::steady_clock::now();
-    while (std::chrono::steady_clock::now() - now <= 550ms);
+    auto start = now();
+    while (now() - start <= 550ms);
 }
