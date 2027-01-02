@@ -10,6 +10,7 @@ from internal.outcomes import (
     ExecutionOutcome,
     TestsetResult,
 )
+from internal.process import ProcessFailed
 from .base import Formatter
 
 
@@ -225,16 +226,19 @@ class PlainFormatter(Formatter):
         self, result: EvaluationStats | EvaluationResult, context
     ) -> None:
         stats = result.run_stats
-        self.print(
-            self.format_time_usage(stats.cpu_time_sec, stats.timer_triggered),
-            self.ANSI_RESET,
-        )
-        self.print(" / ")
-        self.print(
-            *self.format_memory_usage(
-                stats.max_memory_kib, stats.max_memory_upper_bound_kib
+        if isinstance(stats, ProcessFailed):
+            self.print(self.ANSI_RED, "     [ERROR]      ", self.ANSI_RESET)
+        else:
+            self.print(
+                self.format_time_usage(stats.cpu_time_sec, stats.is_timer_triggered),
+                self.ANSI_RESET,
             )
-        )
+            self.print(" / ")
+            self.print(
+                *self.format_memory_usage(
+                    stats.max_memory_kib, stats.max_memory_upper_bound_kib
+                )
+            )
         self.print(" " * 2)
 
     def print_testset_summary(

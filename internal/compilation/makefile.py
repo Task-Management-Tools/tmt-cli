@@ -1,4 +1,3 @@
-import subprocess
 import shutil
 import os
 import glob
@@ -9,7 +8,7 @@ from internal.outcomes import (
     CompilationResult,
     SingleCompilationResult,
 )
-from internal.process import Process, wait_for_outputs
+from internal.process import Process, ProcessFailed
 from internal.exceptions import TMTMissingFileError
 
 from .languages import languages
@@ -20,12 +19,10 @@ def _get_make() -> list[str]:
     make_flags = os.environ.get("MAKEFLAGS", "").split()
 
     # TODO: configurable with per-user config
-    if make := os.environ.get("MAKE"):
+    make = os.environ.get("MAKE") or shutil.which("gmake") or shutil.which("make")
+    if make is not None:
         return [make] + make_flags
-    if shutil.which("gmake") is not None:
-        return ["gmake"] + make_flags
-    if shutil.which("make") is not None:
-        return ["make"] + make_flags
+
     raise TMTMissingFileError("executable", "make", "PATH")
 
 
@@ -73,31 +70,41 @@ def make_compile_wildcard(
 
         # Run all compilation first, then emit-log;
         # this way, we don't need to get our hands dirty setting them in Makefiles
-        kwargs = {
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "time_limit_sec": compilation_time_limit_sec,
-            "memory_limit_mib": compilation_memory_limit_mib,
-            "env": make_info.extra_env | os.environ,
-        }
-        make_all_process = Process(command + ["all"], **kwargs)
-        stdout, stderr = wait_for_outputs(make_all_process)
+        make_all_process = Process(
+            command + ["all"],
+            time_limit_sec=compilation_time_limit_sec,
+            memory_limit_mib=compilation_memory_limit_mib,
+            env=make_info.extra_env | os.environ,
+        )
+
+        make_emit_log_process = Process(
+            command + ["emit-log"],
+            stdout=os.devnull,
+            time_limit_sec=compilation_time_limit_sec,
+            memory_limit_mib=compilation_memory_limit_mib,
+            env=make_info.extra_env | os.environ,
+        )
+
+        stdout, stderr, stat = make_all_process.run_and_collect_outputs()
         allout += stdout
         allerr += stderr
-
-        make_emit_log_process = Process(command + ["emit-log"], **kwargs)
-        _, stderr = wait_for_outputs(make_emit_log_process)
+        stdout, stderr, _ = make_emit_log_process.run_and_collect_outputs()
         allerr += stderr
 
-        if make_all_process.status != 0 or make_all_process.is_timedout:
+        if isinstance(stat, ProcessFailed):
+            allerr += stat.stderr
+            break
+        if stat.exit_code or stat.exit_signal:
             break
 
     verdict: CompilationOutcome
     if make_all_process is None:
         verdict = CompilationOutcome.SUCCESS
-    elif make_all_process.is_timedout:
+    elif isinstance(stat, ProcessFailed):
+        verdict = CompilationOutcome.FAILED
+    elif stat.is_timed_out:
         verdict = CompilationOutcome.TIMEDOUT
-    elif make_all_process.status != 0:
+    elif stat.exit_code or stat.exit_signal:
         verdict = CompilationOutcome.FAILED
     else:
         verdict = CompilationOutcome.SUCCESS
@@ -106,7 +113,8 @@ def make_compile_wildcard(
         verdict=verdict,
         standard_output=allout,
         standard_error=allerr,
-        exit_status=(make_all_process.status if make_all_process is not None else 0),
+        # TODO status...
+        exit_status=(stat.exit_code if make_all_process is not None else 0),
     )
 
 
@@ -148,31 +156,44 @@ def make_compile_target(
         "-f",
         make_info.makefile,
     ]
-    # Run all compilation first, then emit-log;
-    # this way, we don't need to get our hands dirty setting them in Makefiles
-    kwargs = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "time_limit_sec": compilation_time_limit_sec,
-        "memory_limit_mib": compilation_memory_limit_mib,
-        "env": make_info.extra_env
+
+    env = (
+        make_info.extra_env
         | os.environ
         | {
             "SRCS": " ".join(sources),
             "TARGET_NAME": target,
-        },
-    }
-    compile_process = Process(command, **kwargs)
-    stdout, stderr = wait_for_outputs(compile_process)
+        }
+    )
 
-    emit_log_process = Process(command + ["emit-log"], **kwargs)
-    _, emitted_log = wait_for_outputs(emit_log_process)
-    stderr += emitted_log
+    # Run all compilation first, then emit-log;
+    # this way, we don't need to get our hands dirty setting them in Makefiles
+    compile_process = Process(
+        command,
+        time_limit_sec=compilation_time_limit_sec,
+        memory_limit_mib=compilation_memory_limit_mib,
+        env=env,
+    )
+
+    make_emit_log_process = Process(
+        command + ["emit-log"],
+        time_limit_sec=compilation_time_limit_sec,
+        memory_limit_mib=compilation_memory_limit_mib,
+        env=env,
+    )
+
+    stdout, stderr, stat = compile_process.run_and_collect_outputs()
+    _, log, _ = make_emit_log_process.run_and_collect_outputs()
+
+    stderr += log
 
     verdict: CompilationOutcome
-    if compile_process.is_timedout:
+    if isinstance(stat, ProcessFailed):
+        verdict = CompilationOutcome.FAILED
+        stderr += stat.stderr
+    elif stat.is_timed_out:
         verdict = CompilationOutcome.TIMEDOUT
-    elif compile_process.status != 0:
+    elif stat.exit_code or stat.exit_signal != 0:
         verdict = CompilationOutcome.FAILED
     else:
         verdict = CompilationOutcome.SUCCESS
@@ -186,7 +207,8 @@ def make_compile_target(
         verdict=verdict,
         standard_output=stdout,
         standard_error=stderr,
-        exit_status=compile_process.status,
+        # TODO status...
+        exit_status=stat.exit_code,
         produced_file=executable_file,
     )
 

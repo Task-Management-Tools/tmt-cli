@@ -1,14 +1,12 @@
 import os
-import platform
 import shutil
 
 from pathlib import Path
-import subprocess
 
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config.config import ProblemConfigCommunication
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, wait_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     EvaluationOutcome,
@@ -145,47 +143,24 @@ class CommunicationSolutionStep(BatchSolutionStep):
 
         # Define the pre-exec setups, then actually run:
 
-        def solution_preexec_fn(i: int):
-            def preexec_fn():
-                os.chdir(self.sandbox.solution_invocation.path)
-                if not self.use_fifo:
-                    # This might never end if the manager is not cooperative...
-                    # Manually redirect since it has to precisely match the CMS's behavior
-                    stdin_redirect = os.open(solution_m2s_fifo_filename[i], os.O_RDONLY)
-                    stdout_redirect = os.open(
-                        solution_s2m_fifo_filename[i], os.O_WRONLY
-                    )
-                    os.dup2(stdin_redirect, 0)
-                    os.close(stdin_redirect)
-                    os.dup2(stdout_redirect, 1)
-                    os.close(stdout_redirect)
-
-            return preexec_fn
-
-        def manager_preexec_fn():
-            os.chdir(self.sandbox.manager.path)
-
         manager_exec_args: list[str] = []
         for i in range(self.num_procs):
             manager_exec_args.append(solution_s2m_fifo_filename[i])
             manager_exec_args.append(solution_m2s_fifo_filename[i])
 
-        if platform.system() == "Darwin":
-            manager_time_limit = (self.time_limit_sec + 3) * self.num_procs
-        else:
-            manager_time_limit = (self.time_limit_sec + 0.5) * self.num_procs
+        manager_time_limit = (self.time_limit_sec + 1) * self.num_procs
 
         manager = Process(
             manager_exec_command + manager_exec_args,
-            preexec_fn=manager_preexec_fn,
-            stdin_redirect=manager_in_filename,
-            stdout_redirect=manager_out_filename,
-            stderr_redirect=manager_err_filename,
+            stdin=manager_in_filename,
+            stdout=manager_out_filename,
+            stderr=manager_err_filename,
             time_limit_sec=max(
                 manager_time_limit, self.config.trusted_step_time_limit_sec
             ),
             memory_limit_mib=self.config.trusted_step_memory_limit_mib,
             output_limit_mib=self.config.trusted_step_output_limit_mib,
+            cwd=self.sandbox.manager.path,
         )
 
         solutions: list[Process] = []
@@ -202,19 +177,20 @@ class CommunicationSolutionStep(BatchSolutionStep):
 
             solution = Process(
                 solution_exec_command + solution_exec_args,
-                preexec_fn=solution_preexec_fn(i),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr_redirect=solution_err_filename[i],
+                stderr=solution_err_filename[i],
                 time_limit_sec=self.time_limit_sec,
                 memory_limit_mib=self.memory_limit_mib,
                 output_limit_mib=self.output_limit_mib,
+                cwd=self.sandbox.solution_invocation.path,
             )
-            solution.stdin.close()
-            solution.stdout.close()
+            # This might never end if the manager is not cooperative...
+            # Manually redirect since it has to precisely match the CMS's behavior
+            if not self.use_fifo:
+                solution.set_stdin(solution_m2s_fifo_filename[i])
+                solution.set_stdout(solution_s2m_fifo_filename[i])
             solutions.append(solution)
 
-        wait_procs(solutions + [manager])
+        manager_stat, *solution_stats = run_procs([manager] + solutions)
 
         # Save logs
         def copy_to_log(abs_path: str):
@@ -227,16 +203,19 @@ class CommunicationSolutionStep(BatchSolutionStep):
             copy_to_log(solution_err_filename[i])
 
         # Collect stats and determine verdict
-        stats = ProcessStats.empty()
-        for solution in solutions:
-            stats.add(ProcessStats.collect(solution))
+        overall_stats: ProcessStats | ProcessFailed = ProcessStats.empty()
+        for stat in solution_stats:
+            overall_stats.add(stat)
 
-        verdict, reason = self.are_solutions_abnormal_exit(stats)
+        verdict, reason = self.are_solutions_abnormal_exit(overall_stats)
 
         # Let manager crashed/failure override
-        if manager.is_timedout:
+        if isinstance(manager_stat, ProcessFailed):
+            verdict = EvaluationOutcome.INTERNAL_ERROR
+            reason = manager_stat.stderr
+        elif manager_stat.is_timed_out:
             verdict = EvaluationOutcome.MANAGER_TIMEOUT
-        elif manager.is_signaled_exit or manager.exit_code:
+        elif manager_stat.exit_signal or manager_stat.exit_code:
             verdict = EvaluationOutcome.MANAGER_CRASHED
 
         # Determine verdicts and score
@@ -251,7 +230,7 @@ class CommunicationSolutionStep(BatchSolutionStep):
 
         return EvaluationResult(
             codename=codename,
-            run_stats=stats,
+            run_stats=overall_stats,
             score=score,
             verdict=verdict,
             override_verdict_display=display,

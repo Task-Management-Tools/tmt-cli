@@ -1,22 +1,18 @@
 import os
-import platform
 import shutil
 
 from pathlib import Path
-import signal
-import subprocess
 
 from internal.compilation.makefile import make_clean, make_compile_target
 from internal.context.config import ProblemConfigInteractive
 from internal.exceptions import TMTMissingFileError
-from internal.process import Process, wait_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.compilation import get_run_single_command
 from internal.outcomes import (
     EvaluationOutcome,
     EvaluationResult,
     CompilationOutcome,
     CompilationResult,
-    ProcessStats,
 )
 from internal.steps.utils import CompilationJob, CompilationSlot, requires_sandbox
 
@@ -110,10 +106,6 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
 
         sandbox_interactor_feedback_dir.create()
 
-        def solution_preexec_fn():
-            os.chdir(self.sandbox.solution_invocation.path)
-            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-
         solution_sandbox_build_dir = self.sandbox.solution_compilation.subdir(
             "build"
         ).path
@@ -131,18 +123,15 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             )
         solution = Process(
             solution_exec_command,
-            preexec_fn=solution_preexec_fn,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr_redirect=sandbox_solution_err_file,
+            stderr=sandbox_solution_err_file,
             time_limit_sec=self.time_limit_sec,
             memory_limit_mib=self.memory_limit_mib,
             output_limit_mib=self.output_limit_mib,
+            cwd=self.sandbox.solution_invocation.path,
+            disable_sigpipe=True,
         )
-
-        def interactor_preexec_fn():
-            os.chdir(self.workdir.path)
-            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        sol_out = solution.set_stdout_pipe()
+        sol_in = solution.set_stdin_pipe()
 
         interactor_exec_command = get_run_single_command(
             context=self.context,
@@ -156,28 +145,23 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
             sandbox_interactor_answer_file,
             sandbox_interactor_feedback_dir.path + os.sep,  # required in ICPC format
         ]
-        if platform.system() == "Darwin":
-            interactor_time_limit = (self.time_limit_sec + 3) * 2
-        else:
-            interactor_time_limit = (self.time_limit_sec + 0.5) * 2
+        interactor_time_limit = (self.time_limit_sec + 1) * 2
+
         interactor = Process(
             interactor_exec_command + interactor_exec_args,
-            preexec_fn=interactor_preexec_fn,
-            stdin=solution.stdout,
-            stdout=solution.stdin,
-            stderr_redirect=sandbox_interactor_err_file,
+            stdin=sol_out,
+            stdout=sol_in,
+            stderr=sandbox_interactor_err_file,
             time_limit_sec=max(
                 interactor_time_limit, self.config.trusted_step_time_limit_sec
             ),
             memory_limit_mib=self.config.trusted_step_memory_limit_mib,
             output_limit_mib=self.config.trusted_step_output_limit_mib,
+            cwd=self.workdir.path,
+            disable_sigpipe=True,
         )
 
-        assert solution.stdin is not None and solution.stdout is not None
-        solution.stdin.close()
-        solution.stdout.close()
-
-        wait_procs([solution, interactor])
+        solution_stat, interactor_stat = run_procs([solution, interactor])
 
         if Path(sandbox_interactor_input_file).exists():
             os.unlink(sandbox_interactor_input_file)
@@ -211,25 +195,28 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
         verdict: EvaluationOutcome
         reason = ""
 
-        stats = ProcessStats.collect(solution)
-
-        verdict, reason = self.are_solutions_abnormal_exit(stats)
-
-        # Let interactor failure override
-        if interactor.is_timedout:
-            verdict = EvaluationOutcome.CHECKER_TIMEDOUT
-        elif interactor.is_signaled_exit:
-            verdict = EvaluationOutcome.CHECKER_CRASHED
+        verdict, reason = self.are_solutions_abnormal_exit(solution_stat)
 
         score: float
-        # Determine verdicts
-        if verdict is not EvaluationOutcome.RUN_SUCCESS:
+        # Let interactor failure override first
+        if isinstance(interactor_stat, ProcessFailed):
+            verdict = EvaluationOutcome.INTERNAL_ERROR
             score = 0.0
-        elif interactor.exit_code == 42:
+            reason = interactor_stat.stderr
+        elif interactor_stat.is_timed_out:
+            verdict = EvaluationOutcome.CHECKER_TIMEDOUT
+            score = 0.0
+        elif interactor_stat.exit_signal:
+            verdict = EvaluationOutcome.CHECKER_CRASHED
+            score = 0.0
+        # Determine verdicts
+        elif verdict is not EvaluationOutcome.RUN_SUCCESS:
+            score = 0.0
+        elif interactor_stat.exit_code == 42:
             verdict = EvaluationOutcome.ACCEPTED
             score = 1.0
             reason = get_interactor_feedback()
-        elif interactor.exit_code == 43:
+        elif interactor_stat.exit_code == 43:
             verdict = EvaluationOutcome.WRONG
             score = 0.0
             reason = get_interactor_feedback()
@@ -240,7 +227,7 @@ class ICPCInteractiveSolutionStep(BatchSolutionStep):
 
         return EvaluationResult(
             codename=codename,
-            run_stats=stats,
+            run_stats=solution_stat,
             score=score,
             verdict=verdict,
             reason=reason,

@@ -11,6 +11,7 @@ from internal.outcomes import (
     EvaluationStats,
     ProcessStats,
 )
+from internal.process import ProcessFailed
 from internal.steps.utils import CompilationJob
 
 
@@ -93,13 +94,15 @@ class SolutionStep(ABC):
         raise NotImplementedError
 
     def are_solutions_abnormal_exit(
-        self, stats: ProcessStats
+        self, stats: ProcessStats | ProcessFailed
     ) -> tuple[EvaluationOutcome, str]:
         """
         Determine whether the solutions terminate normally.
         Returns the corresponding verdict and reason.
         If normally termianted, returns EvaluationOutcome.RUN_SUCCESS.
         """
+        if isinstance(stats, ProcessFailed):
+            return stats, f"Runner failed: {stats.stderr}"
         if stats.max_memory_kib > self.memory_limit_mib * 1024:
             return EvaluationOutcome.RUNERROR_MEMORY, ""
         if stats.cpu_time_sec > self.time_limit_sec:

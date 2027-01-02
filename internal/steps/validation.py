@@ -9,7 +9,7 @@ from internal.compilation import (
     get_run_single_command,
 )
 from internal.outcomes import CompilationResult, GenerationResult, ExecutionOutcome
-from internal.process import Process, wait_procs
+from internal.process import Process, ProcessFailed, run_procs
 from internal.exceptions import TMTMissingFileError
 from internal.steps.utils import requires_sandbox
 
@@ -108,15 +108,15 @@ class ValidationStep:
                     # Run validator
                     validator = Process(
                         command,
-                        preexec_fn=lambda: os.chdir(self.workdir.path),
-                        stdin_redirect=sandbox_input_file,
-                        stdout_redirect=sandbox_output_file,
-                        stderr_redirect=sandbox_error_file,
+                        stdin=sandbox_input_file,
+                        stdout=sandbox_output_file,
+                        stderr=sandbox_error_file,
                         time_limit_sec=self.limits.trusted_step_time_limit_sec,
                         memory_limit_mib=self.limits.trusted_step_memory_limit_mib,
+                        cwd=self.workdir.path,
                     )
 
-                    wait_procs([validator])
+                    (stat,) = run_procs([validator])
 
                     # Clean up input and extra files
                     for file in [sandbox_input_file] + sandbox_extra_files:
@@ -138,23 +138,30 @@ class ValidationStep:
                     )
 
                     # Check if validator succeed
-                    if validator.is_timedout:
+                    if isinstance(stat, ProcessFailed):
+                        result.input_validation = ExecutionOutcome.FAILED
+                        result.reason = f"Runner failed: {stat.stderr}"
+                        return
+
+                    if stat.is_timed_out:
                         result.input_validation = ExecutionOutcome.TIMEDOUT
                         result.reason = (
-                            f"Validator command {command} timed-out (time consumed: {validator.wall_clock_time_sec}). "
-                            "If this is expected, consider raising trusted step time limit."
+                            f"Validator command {command} timed-out "
+                            f"(time consumed: {stat.wall_clock_time_sec}). "
+                            "If it is expected, consider raising trusted step time limit."
                         )
                         return
 
-                    elif validator.is_signaled_exit:
+                    elif stat.exit_signal:
                         result.input_validation = ExecutionOutcome.CRASHED
                         result.reason = (
-                            f"Validator command {command} aborted with signal (exit signal: {validator.exit_signal}). "
+                            f"Validator command {command} aborted with signal "
+                            f"(exit signal: {stat.exit_signal}). "
                             "This could be out-of-memory crash, see trusted step memory limit for more information."
                         )
                         return
 
-                    elif validator.exit_code != expected_exitcode:
+                    elif stat.exit_code != expected_exitcode:
                         result.input_validation = ExecutionOutcome.FAILED
 
                         command[0] = os.path.basename(command[0])
