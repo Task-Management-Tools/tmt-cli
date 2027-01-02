@@ -202,7 +202,7 @@ int main(int argc, char *argv[])
             die_call("mmap");
         s->execve_err = 0;
 
-#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)
         pid = syscall_clone(SIGCHLD | CLONE_VFORK, NULL, NULL, 0, NULL);
 #else
 #error "Unknown architecture for SYS_clone interface"
@@ -247,6 +247,9 @@ int main(int argc, char *argv[])
         default:
             die("execve: %s", strerror(s->execve_err));
         }
+
+        if (munmap(s, sizeof(*s)))
+            die_call("munmap");
     }
     /* On macOS we use posix_spawn.  */
     else
@@ -323,7 +326,8 @@ int main(int argc, char *argv[])
             sigwait(&sigset, &sig);
 
             clock_gettime(CLOCK_MONOTONIC, &time_end);
-            long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
+            long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll
+                                      + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
 
             if (sig == SIGINT || wall_clock_us > time_lim_ms * 1000)
             {
@@ -338,8 +342,10 @@ int main(int argc, char *argv[])
     clock_gettime(CLOCK_MONOTONIC, &time_end);
     getrusage(RUSAGE_CHILDREN, &usage);
 
-    long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
-    long long cpu_clock_us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000ll + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
+    long long wall_clock_us = (time_end.tv_sec - time_start.tv_sec) * 1000000ll
+                              + (time_end.tv_nsec - time_start.tv_nsec) / 1000;
+    long long cpu_clock_us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000ll
+                             + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
     long final_rss = usage.ru_maxrss;
 
     init_rss = (init_rss - 1) / TMT_KIB_PER_RUSAGE + 1;
